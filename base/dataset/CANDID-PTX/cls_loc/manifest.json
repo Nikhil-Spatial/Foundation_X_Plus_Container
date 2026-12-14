@@ -1,0 +1,27 @@
+{
+  "source_sha256": {
+    "/data/jliang12/nuislam/data_files_splits/candid_ptx/CANDIDPTX_cls_train.txt": "2c01552186953c8043222a995f3b3a055c4a4ad0c219195c714fd2e536f86d9a",
+    "/data/jliang12/nuislam/data_files_splits/candid_ptx/CANDIDPTX_cls_val.txt": "31ef6cbbc613c7a9c0fee80f6c39dedcb4712f329cb48fdce10a7873929a9bff",
+    "/data/jliang12/nuislam/data_files_splits/candid_ptx/CANDIDPTX_cls_test.txt": "670420337066a128ce0faa7ecb958970e54b7d246e3b0be253eb71b1495a99fc",
+    "/data/jliang12/bmalamut/CANDID-PTX/annotations/CANDID_PTX_train_1.json": "53f982c6640093a08d1f85cbd083b46b6715ce4a13583aecb3e7befb0cda4644",
+    "/data/jliang12/bmalamut/CANDID-PTX/annotations/CANDID_PTX_valid_1.json": "91e106143eba27da3448b883490d39c88b5fce8cf25263428a6e02a3749b4758",
+    "/data/jliang12/bmalamut/CANDID-PTX/annotations/CANDID_PTX_test_1.json": "c15a8a5586dfb553d507f2c0322121aa65b13c171619e47caf67ff6875d8978b"
+  },
+  "counts": {
+    "train": 13389,
+    "val": 1938,
+    "test": 3910
+  },
+  "dicom_root": "/data/jliang12/shared/dataset/CANDID-PTX/dataset",
+  "png_root": "/data/jliang12/bmalamut/CANDID-PTX/png",
+  "protocol": "Ben split membership unchanged; existing unambiguous classification labels mapped by filename.",
+  "known_limitation": "Prior DICOM audit identified 15 identical-pixel groups crossing these splits. This package does not claim leakage-free evaluation.",
+  "generated_sha256": {
+    "cls_train.txt": "974a4e24469f554645a8dfa681d9d17cf64f226f2856ede5baee556a88309a45",
+    "CANDID_PTX_train_1.json": "53f982c6640093a08d1f85cbd083b46b6715ce4a13583aecb3e7befb0cda4644",
+    "cls_val.txt": "5254000070bedb0f8b3f1118c19d121b2ee41041527a9b3394db7c7f89801a81",
+    "CANDID_PTX_valid_1.json": "91e106143eba27da3448b883490d39c88b5fce8cf25263428a6e02a3749b4758",
+    "cls_test.txt": "e289512679d9c223dc48a730c24aad6174c4ed6d55b24a594fad9add1efac130",
+    "CANDID_PTX_test_1.json": "c15a8a5586dfb553d507f2c0322121aa65b13c171619e47caf67ff6875d8978b"
+  }
+}

@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+EXPERIMENT_SCRIPTS_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+REPO_ROOT=$(cd "$EXPERIMENT_SCRIPTS_ROOT/.." && pwd)
+
+# Ark-6 teacher weights used to initialize the Swin-B backbone
+ARK_WEIGHTS=${ARK_WEIGHTS:-/data/jliang12/dongaoma/Ark_models/TSconsist_NoOD_MIMIC_CheXpert_ChestXray14_RSNAPneumonia_VinDrCXR_Shenzhen_ep200.pth.tar}
+
+# fx_launch_experiment <experiment_name> <seed> <start|resume> <smoke true|false> <tasks> <task epochs> <training args...>
+# Outputs go to <repo>/<experiment_name>_seed_<seed> (smoke runs: <experiment_name>_smoke_seed_<seed>).
+fx_launch_experiment() {
+    local experiment_name="$1"
+    local seed="$2"
+    local mode="$3"
+    local smoke="$4"
+    local tasks="$5"
+    local task_epochs="$6"
+    shift 6
+
+    if [[ ! "$seed" =~ ^[0-9]+$ ]]; then
+        echo "Seed must be a non-negative integer: $seed" >&2
+        return 2
+    fi
+
+    local run_name="${experiment_name}_seed_${seed}"
+    local training_args=()
+    if [[ "$smoke" == true ]]; then
+        # Train each task once on a few images, then run the final test
+        run_name="${experiment_name}_smoke_seed_${seed}"
+        task_epochs=$(awk -F, '{print NF}' <<< "$tasks")
+        training_args+=(--smoke)
+    fi
+    local run_dir="$REPO_ROOT/$run_name"
+
+    if [[ "$mode" == start ]]; then
+        if [[ -e "$run_dir" ]]; then
+            echo "$run_dir already exists. Use the resume script, or a different seed." >&2
+            return 1
+        fi
+    else
+        if [[ ! -s "$run_dir/last_checkpoint.txt" ]]; then
+            echo "No finished epoch to resume from in $run_dir" >&2
+            return 1
+        fi
+        training_args+=(--resume "$(cat "$run_dir/last_checkpoint.txt")")
+    fi
+
+    training_args+=(
+        --taskcomponent foundation_x5_pretraining
+        --train
+        --numClasses 1
+        --dataset_file foundation6Ark6_datasets
+        --classification_dataset foundation6Ark6_datasets
+        --serverC SOL
+        -c config/DINO/DINO_4scale_swinBASE.py
+        --backbonemodel Swin-B
+        --imgsize 224
+        --init ark
+        --backbone_dir "$ARK_WEIGHTS"
+        --finetune_ignore label_enc.weight class_embed
+        --opt adamw
+        --weight-decay 0.0001
+        --lr_backbone 0.00001
+        --lr_segmentor 0.0001
+        --lr_locEnc 0.0001
+        --lr_locDec 0.0001
+        --modelEMA True_Epoch
+        --lockrelease
+        --saveAllModel
+        --num_workers 12
+        --cyclictask "$tasks"
+        --total_epochs "$((task_epochs + 1))"
+        --seed "$seed"
+        --output_dir "../$run_name"
+    )
+    training_args+=("$@")
+    # --options must be last
+    training_args+=(--options dn_scalar=100 embed_init_tgt=TRUE dn_label_coef=1.0 dn_bbox_coef=1.0 use_ema=False dn_box_noise_scale=1.0)
+
+    exec "$REPO_ROOT/nvidia.sh" python main_Consolidated.py "${training_args[@]}"
+}
