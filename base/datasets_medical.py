@@ -14,6 +14,7 @@ import cv2
 from einops import rearrange
 from torchvision import transforms, datasets
 import os
+import itertools
 import json
 import csv
 import copy
@@ -1069,15 +1070,16 @@ class chestxdet_dataset(Dataset):  # only Segmentation ## From Anni
         #     ])
         # }
 
-        images = os.listdir(self.image_path)
+        images = sorted(os.listdir(self.image_path))
         masks = os.listdir(self.masks_path)
-        
+        ## Masks of each image in a fixed class order, so channel c is always class c (mask file: <image>_<class>.png)
+        class_order = ["Atelectasis", "Calcification", "Cardiomegaly", "Consolidation", "Diffuse Nodule", "Effusion", "Emphysema", "Fibrosis", "Fracture", "Mass", "Nodule", "Pleural Thickening", "Pneumothorax"]
+        masks_by_image = {}
+        for j in masks:
+            masks_by_image.setdefault(j.rsplit("_", 1)[0], []).append(j)
         self.img_dict = {}
         for i in images:
-            temp = []
-            for idx,j in enumerate(masks):
-                if j.startswith(i.split(".")[0]) :
-                    temp.append(j)
+            temp = sorted(masks_by_image.get(i.split(".")[0], []), key=lambda j: class_order.index(j.rsplit("_", 1)[1].rsplit(".", 1)[0]))
             self.img_dict[i] = temp
 
     def __getitem__(self,index):
@@ -1131,9 +1133,9 @@ class ChestXDet_cls(Dataset): ## For Classification
     self.img_label = []
     self.disease_labels =  ["Atelectasis", "Calcification", "Cardiomegaly", "Consolidation", "Diffuse Nodule", "Effusion", "Emphysema", "Fibrosis", "Fracture", "Mass", "Nodule", "Pleural Thickening", "Pneumothorax"]
     self.augment = augment
-    split = "train" if "train" in file_path else "test"
+    split = "train" if "train" in os.path.basename(file_path) else "test"
     # gt_file = os.path.join(images_path, f"ChestX_det_{split}_NAD_v2.json")
-    gt_file = os.path.join("/scratch/jliang12/data/ChestX-Det", f"ChestX_det_{split}_NAD_v2.json")
+    gt_file = file_path if file_path.endswith(".json") else os.path.join("/scratch/jliang12/data/ChestX-Det", f"ChestX_det_{split}_NAD_v2.json")
 
     images_path = os.path.join(images_path, split)
     with open(gt_file, 'r') as json_file:
@@ -1207,7 +1209,7 @@ class SIIMPTX(Dataset):
     self.img_label = []
     self.augment = augment
 
-    split_folder = "test_jpeg" if "test" in file_path else "train_jpeg"
+    split_folder = "test_jpeg" if "test" in os.path.basename(file_path) else ("val_jpeg" if "val" in os.path.basename(file_path) else "train_jpeg")
 
     with open(file_path, "r") as fileDescriptor:
       line = True
@@ -2493,6 +2495,33 @@ def subset_per_label(dataset, labels, per_label):
     return torch.utils.data.Subset(dataset, indices)
 
 
+FOUNDATION_X5_LOADER_NAMES = ['train_loader_cls_CheXpert', 'test_loader_cls_CheXpert', 'train_loader_cls_NIHChestXray14', 'test_loader_cls_NIHChestXray14', 'train_loader_cls_VinDRCXR', 'test_loader_cls_VinDRCXR', 'train_loader_cls_NIHShenzhen', 'test_loader_cls_NIHShenzhen', 'train_loader_cls_MIMICII', 'test_loader_cls_MIMICII', 'train_loader_cls_TBX11k', 'test_loader_cls_TBX11k', 'train_loader_cls_NODE21', 'test_loader_cls_NODE21', 'train_loader_cls_ChestXDet', 'test_loader_cls_ChestXDet', 'train_loader_cls_RSNApneumonia', 'test_loader_cls_RSNApneumonia', 'train_loader_cls_SIIMACRptx', 'test_loader_cls_SIIMACRptx', 'train_loader_cls_CANDIDptx', 'test_loader_cls_CANDIDptx', 'train_loader_loc_TBX11k', 'test_loader_loc_TBX11k', 'dataset_val_loc_TBX11k', 'sampler_train_TBX11k', 'train_loader_loc_Node21', 'test_loader_loc_Node21', 'dataset_val_loc_Node21', 'sampler_train_Node21', 'train_loader_loc_CANDIDptx', 'test_loader_loc_CANDIDptx', 'dataset_val_loc_CANDIDptx', 'sampler_train_CANDIDptx', 'train_loader_loc_ChestXDet', 'test_loader_loc_ChestXDet', 'dataset_val_loc_ChestXDet', 'sampler_train_ChestXDet', 'train_loader_loc_RSNApneumonia', 'test_loader_loc_RSNApneumonia', 'dataset_val_loc_RSNApneumonia', 'sampler_train_RSNApneumonia', 'train_loader_loc_SiimACR', 'test_loader_loc_SiimACR', 'dataset_val_loc_SiimACR', 'sampler_train_SiimACR', 'train_loader_seg_ChestXDet', 'test_loader_seg_ChestXDet', 'train_loader_seg_SIIM', 'test_loader_seg_SIIM', 'train_loader_seg_CANDIDptx', 'test_loader_seg_CANDIDptx']
+
+
+class SmokeLoader:
+    ## Only the first few batches of a loader, for quick test runs (--smoke)
+    def __init__(self, loader, batches):
+        self.loader = loader
+        self.batches = batches
+    def __len__(self):
+        return min(len(self.loader), self.batches)
+    def __iter__(self):
+        return itertools.islice(iter(self.loader), len(self))
+    def __getattr__(self, name):
+        return getattr(self.loader, name)
+
+
+def smoke_loader(name, loader):
+    ## CANDID-PTX loaders are already small; classification evaluation is kept whole so every class has positives and negatives (AUC)
+    if loader is None or 'CANDIDptx' in name:
+        return loader
+    if name.startswith('train_loader_'):
+        return SmokeLoader(loader, 2)
+    if name.startswith('test_loader_loc_') or name.startswith('test_loader_seg_'):
+        return SmokeLoader(loader, 4)
+    return loader
+
+
 def dataloader_return_CANDIDPTX(args, eval_split="val"):
     ## CANDID-PTX loaders for Classification / Localization / Segmentation
     ## eval_split = "val" for evaluation every epoch, "test" for the final test
@@ -2562,7 +2591,9 @@ def dataloader_return_CANDIDPTX(args, eval_split="val"):
         train_loader_seg_CANDIDptx, test_loader_seg_CANDIDptx
 
 
-def dataloader_return(args):
+def dataloader_return(args, eval_split=None):
+    ## eval_split: "val" or "test" split for evaluation (default: --eval_split)
+    eval_split = eval_split if eval_split is not None else getattr(args, "eval_split", "val")
     from datasets import build_dataset
     import util.misc as utils
     from torch.utils.data import DataLoader, DistributedSampler
@@ -4195,238 +4226,247 @@ def dataloader_return(args):
             train_loader_seg_ChestXDet, test_loader_seg_ChestXDet, train_loader_seg_SIIM, test_loader_seg_SIIM, train_loader_seg_CANDIDptx, test_loader_seg_CANDIDptx
     
 
-    ## CANDID-PTX only runs: build only the CANDID-PTX loaders (validation split each epoch)
-    if args.taskcomponent == 'foundation_x5_pretraining' and all(task.startswith('candidptx') for task in args.cyclictask.split(',')):
-        train_loader_cls_CANDIDptx, test_loader_cls_CANDIDptx, train_loader_loc_CANDIDptx, test_loader_loc_CANDIDptx, dataset_val_loc_CANDIDptx, sampler_train_CANDIDptx, \
-            train_loader_seg_CANDIDptx, test_loader_seg_CANDIDptx = dataloader_return_CANDIDPTX(args, eval_split="val")
-        return None, None, None, None, None, None, None, None, None, None, \
-            None, None, None, None, None, None, \
-            None, None, None, None, train_loader_cls_CANDIDptx, test_loader_cls_CANDIDptx, \
-            None, None, None, None, \
-            None, None, None, None, \
-            train_loader_loc_CANDIDptx, test_loader_loc_CANDIDptx, dataset_val_loc_CANDIDptx, sampler_train_CANDIDptx, \
-            None, None, None, None, \
-            None, None, None, None, \
-            None, None, None, None, \
-            None, None, None, None, train_loader_seg_CANDIDptx, test_loader_seg_CANDIDptx
 
     if args.taskcomponent in ['foundation_x3_pretraining', 'foundation_x4_pretraining', 'foundation_x5_pretraining']:
+        ## foundation_x5_pretraining: build only the datasets named in --cyclictask
+        ## Evaluation each epoch: validation split (--eval_split val) or test split (--eval_split test); datasets without a validation split use the test split
+        batch_size_cls = args.batch_size_cls if args.batch_size_cls is not None else args.batch_size
+        batch_size_seg = args.batch_size_seg if args.batch_size_seg is not None else args.batch_size
+        args.eval_splits_used = {}
+        def dataset_in_run(task):
+            return args.taskcomponent != 'foundation_x5_pretraining' or task in args.cyclictask
+        def eval_split_return(task, val_item, test_item):
+            split = "val" if eval_split == "val" and val_item and val_item != test_item else "test"
+            args.eval_splits_used[task] = split
+            return val_item if split == "val" else test_item
+        train_loader_cls_CheXpert, test_loader_cls_CheXpert, train_loader_cls_NIHChestXray14, test_loader_cls_NIHChestXray14, train_loader_cls_VinDRCXR, test_loader_cls_VinDRCXR, train_loader_cls_NIHShenzhen, test_loader_cls_NIHShenzhen, train_loader_cls_MIMICII, test_loader_cls_MIMICII, \
+            train_loader_cls_TBX11k, test_loader_cls_TBX11k, train_loader_cls_NODE21, test_loader_cls_NODE21, train_loader_cls_ChestXDet, test_loader_cls_ChestXDet, \
+            train_loader_cls_RSNApneumonia, test_loader_cls_RSNApneumonia, train_loader_cls_SIIMACRptx, test_loader_cls_SIIMACRptx, train_loader_cls_CANDIDptx, test_loader_cls_CANDIDptx, \
+            train_loader_loc_TBX11k, test_loader_loc_TBX11k, dataset_val_loc_TBX11k, sampler_train_TBX11k, \
+            train_loader_loc_Node21, test_loader_loc_Node21, dataset_val_loc_Node21, sampler_train_Node21, \
+            train_loader_loc_CANDIDptx, test_loader_loc_CANDIDptx, dataset_val_loc_CANDIDptx, sampler_train_CANDIDptx, \
+            train_loader_loc_ChestXDet, test_loader_loc_ChestXDet, dataset_val_loc_ChestXDet, sampler_train_ChestXDet, \
+            train_loader_loc_RSNApneumonia, test_loader_loc_RSNApneumonia, dataset_val_loc_RSNApneumonia, sampler_train_RSNApneumonia, \
+            train_loader_loc_SiimACR, test_loader_loc_SiimACR, dataset_val_loc_SiimACR, sampler_train_SiimACR, \
+            train_loader_seg_ChestXDet, test_loader_seg_ChestXDet, train_loader_seg_SIIM, test_loader_seg_SIIM, train_loader_seg_CANDIDptx, test_loader_seg_CANDIDptx = [None] * 52
+
         ## Dataloader for Classification -------------------------------------------------------------
-        train_list = DATASETS_CONFIG["cls_nih_trainList"]
-        val_list = DATASETS_CONFIG["cls_nih_valList"]
-        test_list = DATASETS_CONFIG["cls_nih_testList"]
-        if args.serverC == 'DFS':
-            data_dir = "/mnt/dfs/nuislam/Data/ChestXRay14_images/" #"/mnt/dfs/nuislam/Data/ChestXRay14_images/" ## "/data/jliang12/jpang12/dataset/nih_xray14/images/images/"
-        elif args.serverC == "SOL":
-            data_dir = DATASETS_CONFIG["cls_nih_root"]
-        dataset_train = ChestXray14Dataset(images_path=data_dir, file_path=train_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="train"), annotation_percent=100)
-        # dataset_val = ChestXray14Dataset(images_path=data_dir, file_path=val_list, augment=build_transform_classification(normalize="chestx-ray", mode="valid"))
-        dataset_test = ChestXray14Dataset(images_path=data_dir, file_path=test_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="test2"))
-        train_loader_cls_NIHChestXray14 = DataLoader(dataset=dataset_train, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
-        # val_loader_cls_NIHChestXray14 = DataLoader(dataset=dataset_val, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers, pin_memory=True)
-        test_loader_cls_NIHChestXray14 = DataLoader(dataset=dataset_test, batch_size=args.batch_size//2, shuffle=False, num_workers=args.num_workers, pin_memory=True)
+        if dataset_in_run('nihchestxray14CLS'):
+            train_list = DATASETS_CONFIG["cls_nih_trainList"]
+            val_list = DATASETS_CONFIG["cls_nih_valList"]
+            test_list = DATASETS_CONFIG["cls_nih_testList"]
+            if args.serverC == 'DFS':
+                data_dir = "/mnt/dfs/nuislam/Data/ChestXRay14_images/" #"/mnt/dfs/nuislam/Data/ChestXRay14_images/" ## "/data/jliang12/jpang12/dataset/nih_xray14/images/images/"
+            elif args.serverC == "SOL":
+                data_dir = DATASETS_CONFIG["cls_nih_root"]
+            dataset_train = ChestXray14Dataset(images_path=data_dir, file_path=train_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="train"), annotation_percent=100)
+            # dataset_val = ChestXray14Dataset(images_path=data_dir, file_path=val_list, augment=build_transform_classification(normalize="chestx-ray", mode="valid"))
+            dataset_test = ChestXray14Dataset(images_path=data_dir, file_path=eval_split_return('nihchestxray14CLS', val_list, test_list), augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="test2"))
+            train_loader_cls_NIHChestXray14 = DataLoader(dataset=dataset_train, batch_size=batch_size_cls, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
+            # val_loader_cls_NIHChestXray14 = DataLoader(dataset=dataset_val, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers, pin_memory=True)
+            test_loader_cls_NIHChestXray14 = DataLoader(dataset=dataset_test, batch_size=batch_size_cls//2, shuffle=False, num_workers=args.num_workers, pin_memory=True)
 
-        train_list = DATASETS_CONFIG["cls_chexpert_trainList"]
-        val_list = DATASETS_CONFIG["cls_chexpert_valList"]
-        test_list = DATASETS_CONFIG["cls_chexpert_testList"]
-        if args.serverC == 'DFS':
-            # data_dir = "/mnt/dfs/nuislam/Data/ChestXRay14_images/" #"/mnt/dfs/nuislam/Data/ChestXRay14_images/" ## "/data/jliang12/jpang12/dataset/nih_xray14/images/images/"
-            check = 0
-        elif args.serverC == "SOL":
-            # data_dir = "/data/jliang12/mhossei2/Dataset/" ## CheXpert-v1.0
-            data_dir = DATASETS_CONFIG["cls_chexpert_root"]
-        dataset_train = CheXpert(images_path=data_dir, file_path=train_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="train"), annotation_percent=100, mode='train')
-        dataset_test = CheXpert(images_path=data_dir, file_path=test_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="test2"), mode='test')
-        train_loader_cls_CheXpert = DataLoader(dataset=dataset_train, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
-        test_loader_cls_CheXpert = DataLoader(dataset=dataset_test, batch_size=args.batch_size//2, shuffle=False, num_workers=args.num_workers, pin_memory=True)
+        if dataset_in_run('chexpertCLS'):
+            train_list = DATASETS_CONFIG["cls_chexpert_trainList"]
+            val_list = DATASETS_CONFIG["cls_chexpert_valList"]
+            test_list = DATASETS_CONFIG["cls_chexpert_testList"]
+            if args.serverC == 'DFS':
+                # data_dir = "/mnt/dfs/nuislam/Data/ChestXRay14_images/" #"/mnt/dfs/nuislam/Data/ChestXRay14_images/" ## "/data/jliang12/jpang12/dataset/nih_xray14/images/images/"
+                check = 0
+            elif args.serverC == "SOL":
+                # data_dir = "/data/jliang12/mhossei2/Dataset/" ## CheXpert-v1.0
+                data_dir = DATASETS_CONFIG["cls_chexpert_root"]
+            dataset_train = CheXpert(images_path=data_dir, file_path=train_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="train"), annotation_percent=100, mode='train')
+            dataset_test = CheXpert(images_path=data_dir, file_path=eval_split_return('chexpertCLS', val_list, test_list), augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="test2"), mode='test')
+            train_loader_cls_CheXpert = DataLoader(dataset=dataset_train, batch_size=batch_size_cls, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
+            test_loader_cls_CheXpert = DataLoader(dataset=dataset_test, batch_size=batch_size_cls//2, shuffle=False, num_workers=args.num_workers, pin_memory=True)
 
-        train_list = DATASETS_CONFIG["cls_vindrcxr_trainList"]
-        val_list = DATASETS_CONFIG["cls_vindrcxr_valList"]
-        test_list = DATASETS_CONFIG["cls_vindrcxr_testList"]
-        if args.serverC == 'DFS':
-            data_dir = "/mnt/dfs/nuislam/Data/ChestXRay14_images/" #"/mnt/dfs/nuislam/Data/ChestXRay14_images/" ## "/data/jliang12/jpang12/dataset/nih_xray14/images/images/"
-        elif args.serverC == "SOL":
-            data_dir = DATASETS_CONFIG["cls_vindrcxr_root"]
-        dataset_train = VinDrCXR(images_path=data_dir, file_path=train_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="train"), annotation_percent=100)
-        dataset_test = VinDrCXR(images_path=data_dir, file_path=test_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="test2"))
-        train_loader_cls_VinDRCXR = DataLoader(dataset=dataset_train, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
-        test_loader_cls_VinDRCXR = DataLoader(dataset=dataset_test, batch_size=args.batch_size//2, shuffle=False, num_workers=args.num_workers, pin_memory=True)
+        if dataset_in_run('vindrcxrCLS'):
+            train_list = DATASETS_CONFIG["cls_vindrcxr_trainList"]
+            val_list = DATASETS_CONFIG["cls_vindrcxr_valList"]
+            test_list = DATASETS_CONFIG["cls_vindrcxr_testList"]
+            if args.serverC == 'DFS':
+                data_dir = "/mnt/dfs/nuislam/Data/ChestXRay14_images/" #"/mnt/dfs/nuislam/Data/ChestXRay14_images/" ## "/data/jliang12/jpang12/dataset/nih_xray14/images/images/"
+            elif args.serverC == "SOL":
+                data_dir = DATASETS_CONFIG["cls_vindrcxr_root"]
+            dataset_train = VinDrCXR(images_path=data_dir, file_path=train_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="train"), annotation_percent=100)
+            dataset_test = VinDrCXR(images_path=data_dir, file_path=eval_split_return('vindrcxrCLS', val_list, test_list), augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="test2"))
+            train_loader_cls_VinDRCXR = DataLoader(dataset=dataset_train, batch_size=batch_size_cls, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
+            test_loader_cls_VinDRCXR = DataLoader(dataset=dataset_test, batch_size=batch_size_cls//2, shuffle=False, num_workers=args.num_workers, pin_memory=True)
 
-        train_list = DATASETS_CONFIG["cls_shenzencxr_trainList"]
-        val_list = DATASETS_CONFIG["cls_shenzencxr_valList"]
-        test_list = DATASETS_CONFIG["cls_shenzencxr_testList"]
-        if args.serverC == 'DFS':
-            data_dir = "/mnt/dfs/nuislam/Data/ChestXRay14_images/" #"/mnt/dfs/nuislam/Data/ChestXRay14_images/" ## "/data/jliang12/jpang12/dataset/nih_xray14/images/images/"
-        elif args.serverC == "SOL":
-            # data_dir = "/data/jliang12/mhossei2/Dataset/ShenzhenHospitalXray/ChinaSet_AllFiles/CXR_png/"
-            data_dir = DATASETS_CONFIG["cls_shenzencxr_root"]
-        dataset_train = ShenzhenCXR(images_path=data_dir, file_path=train_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="train"), annotation_percent=100)
-        dataset_test = ShenzhenCXR(images_path=data_dir, file_path=test_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="test2"))
-        train_loader_cls_NIHShenzhen = DataLoader(dataset=dataset_train, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
-        test_loader_cls_NIHShenzhen = DataLoader(dataset=dataset_test, batch_size=args.batch_size//2, shuffle=False, num_workers=args.num_workers, pin_memory=True)
+        if dataset_in_run('nihshenzenCLS'):
+            train_list = DATASETS_CONFIG["cls_shenzencxr_trainList"]
+            val_list = DATASETS_CONFIG["cls_shenzencxr_valList"]
+            test_list = DATASETS_CONFIG["cls_shenzencxr_testList"]
+            if args.serverC == 'DFS':
+                data_dir = "/mnt/dfs/nuislam/Data/ChestXRay14_images/" #"/mnt/dfs/nuislam/Data/ChestXRay14_images/" ## "/data/jliang12/jpang12/dataset/nih_xray14/images/images/"
+            elif args.serverC == "SOL":
+                # data_dir = "/data/jliang12/mhossei2/Dataset/ShenzhenHospitalXray/ChinaSet_AllFiles/CXR_png/"
+                data_dir = DATASETS_CONFIG["cls_shenzencxr_root"]
+            dataset_train = ShenzhenCXR(images_path=data_dir, file_path=train_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="train"), annotation_percent=100)
+            dataset_test = ShenzhenCXR(images_path=data_dir, file_path=eval_split_return('nihshenzenCLS', val_list, test_list), augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="test2"))
+            train_loader_cls_NIHShenzhen = DataLoader(dataset=dataset_train, batch_size=batch_size_cls, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
+            test_loader_cls_NIHShenzhen = DataLoader(dataset=dataset_test, batch_size=batch_size_cls//2, shuffle=False, num_workers=args.num_workers, pin_memory=True)
 
-        train_list = DATASETS_CONFIG["cls_mimiccxr_trainList"]
-        val_list = DATASETS_CONFIG["cls_mimiccxr_valList"]
-        test_list = DATASETS_CONFIG["cls_mimiccxr_testList"]
-        if args.serverC == 'DFS':
-            data_dir = "/mnt/dfs/nuislam/Data/ChestXRay14_images/" #"/mnt/dfs/nuislam/Data/ChestXRay14_images/" ## "/data/jliang12/jpang12/dataset/nih_xray14/images/images/"
-        elif args.serverC == "SOL":
-            # data_dir = "/data/jliang12/jpang12/dataset/MIMIC_jpeg/physionet.org/files/mimic-cxr-jpg/2.0.0/"
-            data_dir = DATASETS_CONFIG["cls_mimiccxr_root"]
-        dataset_train = MIMIC(images_path=data_dir, file_path=train_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="train"), annotation_percent=100)
-        dataset_test = MIMIC(images_path=data_dir, file_path=test_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="test2"))
-        train_loader_cls_MIMICII = DataLoader(dataset=dataset_train, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
-        test_loader_cls_MIMICII = DataLoader(dataset=dataset_test, batch_size=args.batch_size//2, shuffle=False, num_workers=args.num_workers, pin_memory=True)
+        if dataset_in_run('mimic2CLS'):
+            train_list = DATASETS_CONFIG["cls_mimiccxr_trainList"]
+            val_list = DATASETS_CONFIG["cls_mimiccxr_valList"]
+            test_list = DATASETS_CONFIG["cls_mimiccxr_testList"]
+            if args.serverC == 'DFS':
+                data_dir = "/mnt/dfs/nuislam/Data/ChestXRay14_images/" #"/mnt/dfs/nuislam/Data/ChestXRay14_images/" ## "/data/jliang12/jpang12/dataset/nih_xray14/images/images/"
+            elif args.serverC == "SOL":
+                # data_dir = "/data/jliang12/jpang12/dataset/MIMIC_jpeg/physionet.org/files/mimic-cxr-jpg/2.0.0/"
+                data_dir = DATASETS_CONFIG["cls_mimiccxr_root"]
+            dataset_train = MIMIC(images_path=data_dir, file_path=train_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="train"), annotation_percent=100)
+            dataset_test = MIMIC(images_path=data_dir, file_path=eval_split_return('mimic2CLS', val_list, test_list), augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="test2"))
+            train_loader_cls_MIMICII = DataLoader(dataset=dataset_train, batch_size=batch_size_cls, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
+            test_loader_cls_MIMICII = DataLoader(dataset=dataset_test, batch_size=batch_size_cls//2, shuffle=False, num_workers=args.num_workers, pin_memory=True)
 
 
-        ## -- TBX11K Dataset -- ##
-        train_list = DATASETS_CONFIG["cls_tbx11k_trainList"]
-        test_list = DATASETS_CONFIG["cls_tbx11k_testList"]
-        if args.serverC == 'DFS':
-            data_dir = "/mnt/dfs/jpang12/datasets/tbx11k/"
-        elif args.serverC == "SOL":
-            data_dir = DATASETS_CONFIG["cls_tbx11k_root"]
-        dataset_train = TBX11KDataset(images_path=data_dir, file_path=train_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="train"), annotation_percent=100)
-        dataset_test = TBX11KDataset(images_path=data_dir, file_path=test_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="test2"))
-        train_loader_cls_TBX11k = DataLoader(dataset=dataset_train, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
-        test_loader_cls_TBX11k = DataLoader(dataset=dataset_test, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers, pin_memory=True)
+        if dataset_in_run('tbx11kCLS'):
+            ## -- TBX11K Dataset -- ##
+            train_list = DATASETS_CONFIG["cls_tbx11k_trainList"]
+            test_list = DATASETS_CONFIG["cls_tbx11k_testList"]
+            if args.serverC == 'DFS':
+                data_dir = "/mnt/dfs/jpang12/datasets/tbx11k/"
+            elif args.serverC == "SOL":
+                data_dir = DATASETS_CONFIG["cls_tbx11k_root"]
+            dataset_train = TBX11KDataset(images_path=data_dir, file_path=train_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="train"), annotation_percent=100)
+            dataset_test = TBX11KDataset(images_path=data_dir, file_path=eval_split_return('tbx11kCLS', None, test_list), augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="test2"))
+            train_loader_cls_TBX11k = DataLoader(dataset=dataset_train, batch_size=batch_size_cls, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
+            test_loader_cls_TBX11k = DataLoader(dataset=dataset_test, batch_size=batch_size_cls, shuffle=False, num_workers=args.num_workers, pin_memory=True)
 
-        ## -- NODE21 Dataset -- ##
-        train_list = DATASETS_CONFIG["cls_node21_trainList"]
-        test_list = DATASETS_CONFIG["cls_node21_testList"]
-        if args.serverC == 'DFS':
-            data_dir = "/mnt/dfs/nuislam/Data/NODE21_ann/"
-        elif args.serverC == "SOL":
-            # data_dir = "/scratch/jliang12/data/NODE21/cxr_images/proccessed_data/"
-            data_dir = DATASETS_CONFIG["cls_node21_root"]
-        dataset_train = NODE21(images_path=data_dir, file_path=train_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="train"), annotation_percent=100)
-        dataset_test = NODE21(images_path=data_dir, file_path=test_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="test2"))
-        train_loader_cls_NODE21 = DataLoader(dataset=dataset_train, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
-        test_loader_cls_NODE21 = DataLoader(dataset=dataset_test, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers, pin_memory=True)
+        if dataset_in_run('node21CLS'):
+            ## -- NODE21 Dataset -- ##
+            train_list = DATASETS_CONFIG["cls_node21_trainList"]
+            test_list = DATASETS_CONFIG["cls_node21_testList"]
+            if args.serverC == 'DFS':
+                data_dir = "/mnt/dfs/nuislam/Data/NODE21_ann/"
+            elif args.serverC == "SOL":
+                # data_dir = "/scratch/jliang12/data/NODE21/cxr_images/proccessed_data/"
+                data_dir = DATASETS_CONFIG["cls_node21_root"]
+            dataset_train = NODE21(images_path=data_dir, file_path=train_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="train"), annotation_percent=100)
+            dataset_test = NODE21(images_path=data_dir, file_path=eval_split_return('node21CLS', None, test_list), augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="test2"))
+            train_loader_cls_NODE21 = DataLoader(dataset=dataset_train, batch_size=batch_size_cls, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
+            test_loader_cls_NODE21 = DataLoader(dataset=dataset_test, batch_size=batch_size_cls, shuffle=False, num_workers=args.num_workers, pin_memory=True)
 
-        ## -- ChestX-Det Dataset -- ##
-        if args.serverC == 'DFS':
-            data_dir = "/mnt/dfs/nuislam/Data/ChestX-Det/"
-            train_list = '/mnt/dfs/nuislam/Data/ChestX-Det/ChestX_det_train_NAD_v2.json'
-            test_list = '/mnt/dfs/nuislam/Data/ChestX-Det/ChestX_det_test_NAD_v2.json'
-        elif args.serverC == "SOL":
-            data_dir = DATASETS_CONFIG["cls_chestxdet_root"]
-            train_list = DATASETS_CONFIG["cls_chestxdet_trainList"]
-            test_list = DATASETS_CONFIG["cls_chestxdet_testList"]
-        dataset_train = ChestXDet_cls(images_path=data_dir, file_path="train", augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="train"), anno_percent=100)
-        dataset_test = ChestXDet_cls(images_path=data_dir, file_path="test", augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="test2"))
-        train_loader_cls_ChestXDet = DataLoader(dataset=dataset_train, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
-        test_loader_cls_ChestXDet = DataLoader(dataset=dataset_test, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers, pin_memory=True)
+        if dataset_in_run('chestxdetCLS'):
+            ## -- ChestX-Det Dataset -- ##
+            if args.serverC == 'DFS':
+                data_dir = "/mnt/dfs/nuislam/Data/ChestX-Det/"
+                train_list = '/mnt/dfs/nuislam/Data/ChestX-Det/ChestX_det_train_NAD_v2.json'
+                test_list = '/mnt/dfs/nuislam/Data/ChestX-Det/ChestX_det_test_NAD_v2.json'
+            elif args.serverC == "SOL":
+                data_dir = DATASETS_CONFIG["cls_chestxdet_root"]
+                train_list = DATASETS_CONFIG["cls_chestxdet_trainList"]
+                test_list = DATASETS_CONFIG["cls_chestxdet_testList"]
+            dataset_train = ChestXDet_cls(images_path=data_dir, file_path=train_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="train"), anno_percent=100)
+            dataset_test = ChestXDet_cls(images_path=data_dir, file_path=eval_split_return('chestxdetCLS', None, test_list), augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="test2"))
+            train_loader_cls_ChestXDet = DataLoader(dataset=dataset_train, batch_size=batch_size_cls, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
+            test_loader_cls_ChestXDet = DataLoader(dataset=dataset_test, batch_size=batch_size_cls, shuffle=False, num_workers=args.num_workers, pin_memory=True)
 
-        ## -- RSNAPneumonia Dataset -- ##
-        train_list = DATASETS_CONFIG["cls_rsnapneumonia_trainList"]
-        valid_list = DATASETS_CONFIG["cls_rsnapneumonia_valList"]
-        test_list = DATASETS_CONFIG["cls_rsnapneumonia_testList"]
-        dataset_train = RSNAPneumonia(images_path=DATASETS_CONFIG["cls_rsnapneumonia_root"], file_path=train_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="train"))
-        dataset_test = RSNAPneumonia(images_path=DATASETS_CONFIG["cls_rsnapneumonia_root"], file_path=test_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="test2"))
-        train_loader_cls_RSNApneumonia = DataLoader(dataset=dataset_train, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
-        test_loader_cls_RSNApneumonia = DataLoader(dataset=dataset_test, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers, pin_memory=True)
+        if dataset_in_run('rsnapneumoniaCLS'):
+            ## -- RSNAPneumonia Dataset -- ##
+            train_list = DATASETS_CONFIG["cls_rsnapneumonia_trainList"]
+            valid_list = DATASETS_CONFIG["cls_rsnapneumonia_valList"]
+            test_list = DATASETS_CONFIG["cls_rsnapneumonia_testList"]
+            dataset_train = RSNAPneumonia(images_path=DATASETS_CONFIG["cls_rsnapneumonia_root"], file_path=train_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="train"))
+            dataset_test = RSNAPneumonia(images_path=DATASETS_CONFIG["cls_rsnapneumonia_root"], file_path=eval_split_return('rsnapneumoniaCLS', valid_list, test_list), augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="test2"))
+            train_loader_cls_RSNApneumonia = DataLoader(dataset=dataset_train, batch_size=batch_size_cls, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
+            test_loader_cls_RSNApneumonia = DataLoader(dataset=dataset_test, batch_size=batch_size_cls, shuffle=False, num_workers=args.num_workers, pin_memory=True)
 
-        ## -- SIIMPTX Dataset -- ##
-        train_list = DATASETS_CONFIG["cls_siimacr_trainList"]
-        valid_list = DATASETS_CONFIG["cls_siimacr_valList"]
-        test_list = DATASETS_CONFIG["cls_siimacr_testList"]
-        dataset_train = SIIMPTX(images_path=DATASETS_CONFIG["cls_siimacr_root"], file_path=train_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="train"))
-        dataset_test = SIIMPTX(images_path=DATASETS_CONFIG["cls_siimacr_root"], file_path=test_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="test2"))
-        train_loader_cls_SIIMACRptx = DataLoader(dataset=dataset_train, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
-        test_loader_cls_SIIMACRptx = DataLoader(dataset=dataset_test, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers, pin_memory=True)
+        if dataset_in_run('siimacrCLS'):
+            ## -- SIIMPTX Dataset -- ##
+            train_list = DATASETS_CONFIG["cls_siimacr_trainList"]
+            valid_list = DATASETS_CONFIG["cls_siimacr_valList"]
+            test_list = DATASETS_CONFIG["cls_siimacr_testList"]
+            dataset_train = SIIMPTX(images_path=DATASETS_CONFIG["cls_siimacr_root"], file_path=train_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="train"))
+            dataset_test = SIIMPTX(images_path=DATASETS_CONFIG["cls_siimacr_root"], file_path=eval_split_return('siimacrCLS', valid_list, test_list), augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="test2"))
+            train_loader_cls_SIIMACRptx = DataLoader(dataset=dataset_train, batch_size=batch_size_cls, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
+            test_loader_cls_SIIMACRptx = DataLoader(dataset=dataset_test, batch_size=batch_size_cls, shuffle=False, num_workers=args.num_workers, pin_memory=True)
 
-        ## -- CANDID-PTX Dataset -- ##
-        train_list = DATASETS_CONFIG["cls_candidptx_trainList"]
-        valid_list = DATASETS_CONFIG["cls_candidptx_valList"]
-        test_list = DATASETS_CONFIG["cls_candidptx_testList"]
-        dataset_train = CANDIDPTX(images_path=DATASETS_CONFIG["cls_candidptx_root"], file_path=train_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="train"))
-        dataset_test = CANDIDPTX(images_path=DATASETS_CONFIG["cls_candidptx_root"], file_path=test_list, augment=build_transform_classification(normalize="chestx-ray", crop_size=args.imgsize, mode="test2"))
-        train_loader_cls_CANDIDptx = DataLoader(dataset=dataset_train, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
-        test_loader_cls_CANDIDptx = DataLoader(dataset=dataset_test, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers, pin_memory=True)
+        ## -- CANDID-PTX Dataset: Classification, Localization and Segmentation (own splits, see dataloader_return_CANDIDPTX) -- ##
+        if dataset_in_run('candidptx'):
+            train_loader_cls_CANDIDptx, test_loader_cls_CANDIDptx, train_loader_loc_CANDIDptx, test_loader_loc_CANDIDptx, dataset_val_loc_CANDIDptx, sampler_train_CANDIDptx, \
+                train_loader_seg_CANDIDptx, test_loader_seg_CANDIDptx = dataloader_return_CANDIDPTX(args, eval_split=eval_split)
+            for task in ['candidptxCLS', 'candidptxLOC', 'candidptxSEG']:
+                if task in args.cyclictask:
+                    args.eval_splits_used[task] = eval_split
 
 
 
         ## Dataloader for Localization -------------------------------------------------------------
-        ## -- TBX11K Dataset -- ##
-        dataset_train_loc_TBX11k = build_dataset(image_set=DATASETS_CONFIG["loc_tbx11k_trainTag"], args=args) ## TBX11K Dataset - Training A set # tbx11k_catagnostic_train | tbx11k_catagnostic_train_A | tbx11k_catagnostic_train_B
-        dataset_val_loc_TBX11k = build_dataset(image_set=DATASETS_CONFIG["loc_tbx11k_testTag"], args=args)
-        if args.distributed:
-            sampler_train_TBX11k = DistributedSampler(dataset_train_loc_TBX11k, shuffle=True)
-            sampler_val = DistributedSampler(dataset_val_loc_TBX11k, shuffle=False)
-            # sampler_test = DistributedSampler(dataset_test, shuffle=False) # added by Nahid
-        else:
-            sampler_train_TBX11k = torch.utils.data.RandomSampler(dataset_train_loc_TBX11k)
-            sampler_val = torch.utils.data.SequentialSampler(dataset_val_loc_TBX11k)
-            # sampler_test = torch.utils.data.SequentialSampler(dataset_test) # added by Nahid
-        batch_sampler_train = torch.utils.data.BatchSampler(sampler_train_TBX11k, args.batch_size, drop_last=True)
-        train_loader_loc_TBX11k = DataLoader(dataset_train_loc_TBX11k, batch_sampler=batch_sampler_train, collate_fn=utils.collate_fn, num_workers=args.num_workers) # RETURN
-        test_loader_loc_TBX11k = DataLoader(dataset_val_loc_TBX11k, 1, sampler=sampler_val, drop_last=False, collate_fn=utils.collate_fn, num_workers=args.num_workers) # RETURN
+        if dataset_in_run('tbx11kLOC'):
+            ## -- TBX11K Dataset -- ##
+            dataset_train_loc_TBX11k = build_dataset(image_set=DATASETS_CONFIG["loc_tbx11k_trainTag"], args=args) ## TBX11K Dataset - Training A set # tbx11k_catagnostic_train | tbx11k_catagnostic_train_A | tbx11k_catagnostic_train_B
+            dataset_val_loc_TBX11k = build_dataset(image_set=eval_split_return('tbx11kLOC', DATASETS_CONFIG.get("loc_tbx11k_valTag"), DATASETS_CONFIG["loc_tbx11k_testTag"]), args=args)
+            if args.distributed:
+                sampler_train_TBX11k = DistributedSampler(dataset_train_loc_TBX11k, shuffle=True)
+                sampler_val = DistributedSampler(dataset_val_loc_TBX11k, shuffle=False)
+                # sampler_test = DistributedSampler(dataset_test, shuffle=False) # added by Nahid
+            else:
+                sampler_train_TBX11k = torch.utils.data.RandomSampler(dataset_train_loc_TBX11k)
+                sampler_val = torch.utils.data.SequentialSampler(dataset_val_loc_TBX11k)
+                # sampler_test = torch.utils.data.SequentialSampler(dataset_test) # added by Nahid
+            batch_sampler_train = torch.utils.data.BatchSampler(sampler_train_TBX11k, args.batch_size, drop_last=True)
+            train_loader_loc_TBX11k = DataLoader(dataset_train_loc_TBX11k, batch_sampler=batch_sampler_train, collate_fn=utils.collate_fn, num_workers=args.num_workers) # RETURN
+            test_loader_loc_TBX11k = DataLoader(dataset_val_loc_TBX11k, 1, sampler=sampler_val, drop_last=False, collate_fn=utils.collate_fn, num_workers=args.num_workers) # RETURN
         
-        ## -- NODE21 Dataset -- ##
-        dataset_train_loc_Node21 = build_dataset(image_set=DATASETS_CONFIG["loc_node21_trainTag"], args=args) ## NODE21 Dataset - Training A set # node21_noduleDataset_train | node21_noduleDataset_train_A | node21_noduleDataset_train_B
-        dataset_val_loc_Node21 = build_dataset(image_set=DATASETS_CONFIG["loc_node21_testTag"], args=args)
-        if args.distributed:
-            sampler_train_Node21 = DistributedSampler(dataset_train_loc_Node21, shuffle=True)
-            sampler_val = DistributedSampler(dataset_val_loc_Node21, shuffle=False)
-        else:
-            sampler_train_Node21 = torch.utils.data.RandomSampler(dataset_train_loc_Node21)
-            sampler_val = torch.utils.data.SequentialSampler(dataset_val_loc_Node21)
-        batch_sampler_train = torch.utils.data.BatchSampler(sampler_train_Node21, args.batch_size, drop_last=True)
-        train_loader_loc_Node21 = DataLoader(dataset_train_loc_Node21, batch_sampler=batch_sampler_train, collate_fn=utils.collate_fn, num_workers=args.num_workers)
-        test_loader_loc_Node21 = DataLoader(dataset_val_loc_Node21, 1, sampler=sampler_val, drop_last=False, collate_fn=utils.collate_fn, num_workers=args.num_workers)
+        if dataset_in_run('node21LOC'):
+            ## -- NODE21 Dataset -- ##
+            dataset_train_loc_Node21 = build_dataset(image_set=DATASETS_CONFIG["loc_node21_trainTag"], args=args) ## NODE21 Dataset - Training A set # node21_noduleDataset_train | node21_noduleDataset_train_A | node21_noduleDataset_train_B
+            dataset_val_loc_Node21 = build_dataset(image_set=eval_split_return('node21LOC', DATASETS_CONFIG.get("loc_node21_valTag"), DATASETS_CONFIG["loc_node21_testTag"]), args=args)
+            if args.distributed:
+                sampler_train_Node21 = DistributedSampler(dataset_train_loc_Node21, shuffle=True)
+                sampler_val = DistributedSampler(dataset_val_loc_Node21, shuffle=False)
+            else:
+                sampler_train_Node21 = torch.utils.data.RandomSampler(dataset_train_loc_Node21)
+                sampler_val = torch.utils.data.SequentialSampler(dataset_val_loc_Node21)
+            batch_sampler_train = torch.utils.data.BatchSampler(sampler_train_Node21, args.batch_size, drop_last=True)
+            train_loader_loc_Node21 = DataLoader(dataset_train_loc_Node21, batch_sampler=batch_sampler_train, collate_fn=utils.collate_fn, num_workers=args.num_workers)
+            test_loader_loc_Node21 = DataLoader(dataset_val_loc_Node21, 1, sampler=sampler_val, drop_last=False, collate_fn=utils.collate_fn, num_workers=args.num_workers)
 
-        ## -- CANDID-PTX Dataset -- ##
-        dataset_train_loc_CANDIDptx = build_dataset(image_set=DATASETS_CONFIG["loc_candidptx_trainTag"], args=args) ## CANDID-PTX Dataset - Training A set # candidptx_pneumothorax_train_full | candidptx_pneumothorax_train_A | candidptx_pneumothorax_train_B
-        dataset_val_loc_CANDIDptx = build_dataset(image_set=DATASETS_CONFIG["loc_candidptx_testTag"], args=args) # candidptx_pneumothorax_val | candidptx_pneumothorax_test
-        if args.distributed:
-            sampler_train_CANDIDptx = DistributedSampler(dataset_train_loc_CANDIDptx, shuffle=True)
-            sampler_val = DistributedSampler(dataset_val_loc_CANDIDptx, shuffle=False)
-        else:
-            sampler_train_CANDIDptx = torch.utils.data.RandomSampler(dataset_train_loc_CANDIDptx)
-            sampler_val = torch.utils.data.SequentialSampler(dataset_val_loc_CANDIDptx)
-        batch_sampler_train = torch.utils.data.BatchSampler(sampler_train_CANDIDptx, args.batch_size, drop_last=True)
-        train_loader_loc_CANDIDptx = DataLoader(dataset_train_loc_CANDIDptx, batch_sampler=batch_sampler_train, collate_fn=utils.collate_fn, num_workers=args.num_workers) # RETURN
-        test_loader_loc_CANDIDptx = DataLoader(dataset_val_loc_CANDIDptx, 1, sampler=sampler_val, drop_last=False, collate_fn=utils.collate_fn, num_workers=args.num_workers) # RETURN
+        if dataset_in_run('chestxdetLOC'):
+            ## -- ChestX-Det Dataset -- ##
+            dataset_train_loc_ChestXDet = build_dataset(image_set=DATASETS_CONFIG["loc_chestxdet_trainTag"], args=args) ## ChestX-Det Dataset - Training A set # chestxdet_train | chestxdet_train_A | chestxdet_train_B
+            dataset_val_loc_ChestXDet = build_dataset(image_set=eval_split_return('chestxdetLOC', DATASETS_CONFIG.get("loc_chestxdet_valTag"), DATASETS_CONFIG["loc_chestxdet_testTag"]), args=args)
+            if args.distributed:
+                sampler_train_ChestXDet = DistributedSampler(dataset_train_loc_ChestXDet, shuffle=True)
+                sampler_val = DistributedSampler(dataset_val_loc_ChestXDet, shuffle=False)
+            else:
+                sampler_train_ChestXDet = torch.utils.data.RandomSampler(dataset_train_loc_ChestXDet)
+                sampler_val = torch.utils.data.SequentialSampler(dataset_val_loc_ChestXDet)
+            batch_sampler_train = torch.utils.data.BatchSampler(sampler_train_ChestXDet, args.batch_size, drop_last=True)
+            train_loader_loc_ChestXDet = DataLoader(dataset_train_loc_ChestXDet, batch_sampler=batch_sampler_train, collate_fn=utils.collate_fn, num_workers=args.num_workers) # RETURN
+            test_loader_loc_ChestXDet = DataLoader(dataset_val_loc_ChestXDet, 1, sampler=sampler_val, drop_last=False, collate_fn=utils.collate_fn, num_workers=args.num_workers) # RETURN
 
-        ## -- ChestX-Det Dataset -- ##
-        dataset_train_loc_ChestXDet = build_dataset(image_set=DATASETS_CONFIG["loc_chestxdet_trainTag"], args=args) ## ChestX-Det Dataset - Training A set # chestxdet_train | chestxdet_train_A | chestxdet_train_B
-        dataset_val_loc_ChestXDet = build_dataset(image_set=DATASETS_CONFIG["loc_chestxdet_testTag"], args=args)
-        if args.distributed:
-            sampler_train_ChestXDet = DistributedSampler(dataset_train_loc_ChestXDet, shuffle=True)
-            sampler_val = DistributedSampler(dataset_val_loc_ChestXDet, shuffle=False)
-        else:
-            sampler_train_ChestXDet = torch.utils.data.RandomSampler(dataset_train_loc_ChestXDet)
-            sampler_val = torch.utils.data.SequentialSampler(dataset_val_loc_ChestXDet)
-        batch_sampler_train = torch.utils.data.BatchSampler(sampler_train_ChestXDet, args.batch_size, drop_last=True)
-        train_loader_loc_ChestXDet = DataLoader(dataset_train_loc_ChestXDet, batch_sampler=batch_sampler_train, collate_fn=utils.collate_fn, num_workers=args.num_workers) # RETURN
-        test_loader_loc_ChestXDet = DataLoader(dataset_val_loc_ChestXDet, 1, sampler=sampler_val, drop_last=False, collate_fn=utils.collate_fn, num_workers=args.num_workers) # RETURN
+        if dataset_in_run('rsnapneumoniaLOC'):
+            ## -- RSNA Pneumonia Challenge Dataset -- ##
+            dataset_train_loc_RSNApneumonia = build_dataset(image_set=DATASETS_CONFIG["loc_rsnapneumonia_trainTag"], args=args) ## RSNApneumonia Dataset - Training A set # rsnaPneumoniaDetection_Train | rsnaPneumoniaDetection_Train_A | rsnaPneumoniaDetection_Train_B
+            dataset_val_loc_RSNApneumonia = build_dataset(image_set=eval_split_return('rsnapneumoniaLOC', DATASETS_CONFIG.get("loc_rsnapneumonia_valTag"), DATASETS_CONFIG["loc_rsnapneumonia_testTag"]), args=args)
+            if args.distributed:
+                sampler_train_RSNApneumonia = DistributedSampler(dataset_train_loc_RSNApneumonia, shuffle=True)
+                sampler_val = DistributedSampler(dataset_val_loc_RSNApneumonia, shuffle=False)
+            else:
+                sampler_train_RSNApneumonia = torch.utils.data.RandomSampler(dataset_train_loc_RSNApneumonia)
+                sampler_val = torch.utils.data.SequentialSampler(dataset_val_loc_RSNApneumonia)
+            batch_sampler_train = torch.utils.data.BatchSampler(sampler_train_RSNApneumonia, args.batch_size, drop_last=True)
+            train_loader_loc_RSNApneumonia = DataLoader(dataset_train_loc_RSNApneumonia, batch_sampler=batch_sampler_train, collate_fn=utils.collate_fn, num_workers=args.num_workers) # RETURN
+            test_loader_loc_RSNApneumonia = DataLoader(dataset_val_loc_RSNApneumonia, 1, sampler=sampler_val, drop_last=False, collate_fn=utils.collate_fn, num_workers=args.num_workers) # RETURN
 
-        ## -- RSNA Pneumonia Challenge Dataset -- ##
-        dataset_train_loc_RSNApneumonia = build_dataset(image_set=DATASETS_CONFIG["loc_rsnapneumonia_trainTag"], args=args) ## RSNApneumonia Dataset - Training A set # rsnaPneumoniaDetection_Train | rsnaPneumoniaDetection_Train_A | rsnaPneumoniaDetection_Train_B
-        dataset_val_loc_RSNApneumonia = build_dataset(image_set=DATASETS_CONFIG["loc_rsnapneumonia_testTag"], args=args)
-        if args.distributed:
-            sampler_train_RSNApneumonia = DistributedSampler(dataset_train_loc_RSNApneumonia, shuffle=True)
-            sampler_val = DistributedSampler(dataset_val_loc_RSNApneumonia, shuffle=False)
-        else:
-            sampler_train_RSNApneumonia = torch.utils.data.RandomSampler(dataset_train_loc_RSNApneumonia)
-            sampler_val = torch.utils.data.SequentialSampler(dataset_val_loc_RSNApneumonia)
-        batch_sampler_train = torch.utils.data.BatchSampler(sampler_train_RSNApneumonia, args.batch_size, drop_last=True)
-        train_loader_loc_RSNApneumonia = DataLoader(dataset_train_loc_RSNApneumonia, batch_sampler=batch_sampler_train, collate_fn=utils.collate_fn, num_workers=args.num_workers) # RETURN
-        test_loader_loc_RSNApneumonia = DataLoader(dataset_val_loc_RSNApneumonia, 1, sampler=sampler_val, drop_last=False, collate_fn=utils.collate_fn, num_workers=args.num_workers) # RETURN
-
-        ## -- SIIM-ACR Dataset -- ##
-        dataset_train_loc_SiimACR = build_dataset(image_set=DATASETS_CONFIG["loc_siimacr_trainTag"], args=args) ## RSNApneumonia Dataset - Training A set # siimacr_train | siimacr_train_A | siimacr_train_B
-        dataset_val_loc_SiimACR = build_dataset(image_set=DATASETS_CONFIG["loc_siimacr_testTag"], args=args)
-        if args.distributed:
-            sampler_train_SiimACR = DistributedSampler(dataset_train_loc_SiimACR, shuffle=True)
-            sampler_val = DistributedSampler(dataset_val_loc_SiimACR, shuffle=False)
-        else:
-            sampler_train_SiimACR = torch.utils.data.RandomSampler(dataset_train_loc_SiimACR)
-            sampler_val = torch.utils.data.SequentialSampler(dataset_val_loc_SiimACR)
-        batch_sampler_train = torch.utils.data.BatchSampler(sampler_train_SiimACR, args.batch_size, drop_last=True)
-        train_loader_loc_SiimACR = DataLoader(dataset_train_loc_SiimACR, batch_sampler=batch_sampler_train, collate_fn=utils.collate_fn, num_workers=args.num_workers) # RETURN
-        test_loader_loc_SiimACR = DataLoader(dataset_val_loc_SiimACR, 1, sampler=sampler_val, drop_last=False, collate_fn=utils.collate_fn, num_workers=args.num_workers) # RETURN
+        if dataset_in_run('siimacrLOC'):
+            ## -- SIIM-ACR Dataset -- ##
+            dataset_train_loc_SiimACR = build_dataset(image_set=DATASETS_CONFIG["loc_siimacr_trainTag"], args=args) ## RSNApneumonia Dataset - Training A set # siimacr_train | siimacr_train_A | siimacr_train_B
+            dataset_val_loc_SiimACR = build_dataset(image_set=eval_split_return('siimacrLOC', DATASETS_CONFIG.get("loc_siimacr_valTag"), DATASETS_CONFIG["loc_siimacr_testTag"]), args=args)
+            if args.distributed:
+                sampler_train_SiimACR = DistributedSampler(dataset_train_loc_SiimACR, shuffle=True)
+                sampler_val = DistributedSampler(dataset_val_loc_SiimACR, shuffle=False)
+            else:
+                sampler_train_SiimACR = torch.utils.data.RandomSampler(dataset_train_loc_SiimACR)
+                sampler_val = torch.utils.data.SequentialSampler(dataset_val_loc_SiimACR)
+            batch_sampler_train = torch.utils.data.BatchSampler(sampler_train_SiimACR, args.batch_size, drop_last=True)
+            train_loader_loc_SiimACR = DataLoader(dataset_train_loc_SiimACR, batch_sampler=batch_sampler_train, collate_fn=utils.collate_fn, num_workers=args.num_workers) # RETURN
+            test_loader_loc_SiimACR = DataLoader(dataset_val_loc_SiimACR, 1, sampler=sampler_val, drop_last=False, collate_fn=utils.collate_fn, num_workers=args.num_workers) # RETURN
 
 
         ## Segmentation -------------------------------------------------------------
@@ -4444,36 +4484,30 @@ def dataloader_return(args):
         # test_dataset = ChestXDetDataset(test_image_path_file,image_size=(args.imgsize,args.imgsize), mode="test")
         # test_loader_seg_ChestXDet = torch.utils.data.DataLoader(test_dataset, batch_size=args.batch_size, num_workers=args.num_workers, pin_memory=True, drop_last=False )
 
-        train_dataset = Candid_PTX_PXSDataset([(DATASETS_CONFIG["seg_candidptx_root"], DATASETS_CONFIG["seg_candidptx_trainList"])], image_size=(args.imgsize,args.imgsize), mode="train")
-        sampler = torch.utils.data.RandomSampler(train_dataset)
-        train_loader_seg_CANDIDptx = torch.utils.data.DataLoader(train_dataset, batch_size=args.batch_size, num_workers=args.num_workers, pin_memory=True, sampler=sampler)
-        # valid_dataset = Candid_PTX_PXSDataset([("/scratch/jliang12/data/CANDID-PTX/dataset","data/candid_ptx/valid.txt")], image_size=(args.imgsize,args.imgsize), mode="valid")
-        # sampler = torch.utils.data.RandomSampler(valid_dataset)
-        # val_loader_seg_CANDIDptx = torch.utils.data.DataLoader(valid_dataset, batch_size=args.batch_size, num_workers=args.num_workers,pin_memory=True, sampler=sampler)
-        test_dataset = Candid_PTX_PXSDataset([(DATASETS_CONFIG["seg_candidptx_root"], DATASETS_CONFIG["seg_candidptx_testList"])], image_size=(args.imgsize,args.imgsize), mode="test")
-        sampler = torch.utils.data.RandomSampler(test_dataset)
-        test_loader_seg_CANDIDptx = torch.utils.data.DataLoader(test_dataset, batch_size=args.batch_size, num_workers=args.num_workers, pin_memory=True, drop_last=False)
+
+        if dataset_in_run('chestxdetSEG'):
+            train_dataset = chestxdet_dataset(image_path=DATASETS_CONFIG["seg_chestxdet_trainRoot"], masks_path=DATASETS_CONFIG["seg_chestxdet_trainList"], image_size=(args.imgsize,args.imgsize), mode='train') ## ChestXDetDataset chestxdet_dataset
+            train_loader_seg_ChestXDet = torch.utils.data.DataLoader(train_dataset, batch_size=batch_size_seg, num_workers=args.num_workers, pin_memory=True, shuffle=True, drop_last=True )
+
+            test_dataset = chestxdet_dataset(image_path=DATASETS_CONFIG["seg_chestxdet_testRoot"],masks_path=DATASETS_CONFIG["seg_chestxdet_testList"], image_size=(args.imgsize,args.imgsize), mode='test')
+            test_loader_seg_ChestXDet = torch.utils.data.DataLoader(test_dataset, batch_size=batch_size_seg, num_workers=args.num_workers, pin_memory=True, drop_last=False )
+            args.eval_splits_used['chestxdetSEG'] = "test" ## No validation split
 
 
-        train_dataset = chestxdet_dataset(image_path=DATASETS_CONFIG["seg_chestxdet_trainRoot"], masks_path=DATASETS_CONFIG["seg_chestxdet_trainList"], image_size=(args.imgsize,args.imgsize), mode='train') ## ChestXDetDataset chestxdet_dataset
-        train_loader_seg_ChestXDet = torch.utils.data.DataLoader(train_dataset, batch_size=args.batch_size, num_workers=args.num_workers, pin_memory=True, shuffle=True, drop_last=True )
-
-        test_dataset = chestxdet_dataset(image_path=DATASETS_CONFIG["seg_chestxdet_testRoot"],masks_path=DATASETS_CONFIG["seg_chestxdet_testList"], image_size=(args.imgsize,args.imgsize), mode='test')
-        test_loader_seg_ChestXDet = torch.utils.data.DataLoader(test_dataset, batch_size=args.batch_size, num_workers=args.num_workers, pin_memory=True, drop_last=False )
-
-
-        train_dataset = SIIM_PXSDataset([(DATASETS_CONFIG["seg_siimacr_trainRoot"], DATASETS_CONFIG["seg_siimacr_trainList"])], image_size=(args.imgsize,args.imgsize), mode="train")
-        sampler = torch.utils.data.RandomSampler(train_dataset)
-        train_loader_seg_SIIM = torch.utils.data.DataLoader(train_dataset, batch_size=args.batch_size, num_workers=args.num_workers, pin_memory=True, sampler=sampler, drop_last=True)
-        # valid_dataset = SIIM_PXSDataset([("/scratch/jliang12/data/siim_pneumothorax_segmentation/val_jpeg","data/pxs/val.txt")], image_size=(args.imgsize,args.imgsize), mode="valid")
-        # sampler = torch.utils.data.RandomSampler(valid_dataset)
-        # val_loader_seg_SIIM = torch.utils.data.DataLoader(valid_dataset, batch_size=args.batch_size, num_workers=args.num_workers,pin_memory=True, sampler=sampler)
-        test_dataset = SIIM_PXSDataset([(DATASETS_CONFIG["seg_siimacr_testRoot"], DATASETS_CONFIG["seg_siimacr_testList"])], image_size=(args.imgsize,args.imgsize), mode="test")
-        sampler = torch.utils.data.RandomSampler(test_dataset)
-        test_loader_seg_SIIM = torch.utils.data.DataLoader(test_dataset, batch_size=args.batch_size, num_workers=args.num_workers, pin_memory=True, drop_last=False)
+        if dataset_in_run('siimacrSEG'):
+            train_dataset = SIIM_PXSDataset([(DATASETS_CONFIG["seg_siimacr_trainRoot"], DATASETS_CONFIG["seg_siimacr_trainList"])], image_size=(args.imgsize,args.imgsize), mode="train")
+            sampler = torch.utils.data.RandomSampler(train_dataset)
+            train_loader_seg_SIIM = torch.utils.data.DataLoader(train_dataset, batch_size=batch_size_seg, num_workers=args.num_workers, pin_memory=True, sampler=sampler, drop_last=True)
+            # valid_dataset = SIIM_PXSDataset([("/scratch/jliang12/data/siim_pneumothorax_segmentation/val_jpeg","data/pxs/val.txt")], image_size=(args.imgsize,args.imgsize), mode="valid")
+            # sampler = torch.utils.data.RandomSampler(valid_dataset)
+            # val_loader_seg_SIIM = torch.utils.data.DataLoader(valid_dataset, batch_size=args.batch_size, num_workers=args.num_workers,pin_memory=True, sampler=sampler)
+            test_dataset = SIIM_PXSDataset([(DATASETS_CONFIG["seg_siimacr_testRoot"], DATASETS_CONFIG["seg_siimacr_testList"])], image_size=(args.imgsize,args.imgsize), mode="test")
+            sampler = torch.utils.data.RandomSampler(test_dataset)
+            test_loader_seg_SIIM = torch.utils.data.DataLoader(test_dataset, batch_size=batch_size_seg, num_workers=args.num_workers, pin_memory=True, drop_last=False)
+            args.eval_splits_used['siimacrSEG'] = "test" ## No validation split
 
 
-        return train_loader_cls_CheXpert, test_loader_cls_CheXpert, train_loader_cls_NIHChestXray14, test_loader_cls_NIHChestXray14, train_loader_cls_VinDRCXR, test_loader_cls_VinDRCXR, train_loader_cls_NIHShenzhen, test_loader_cls_NIHShenzhen, train_loader_cls_MIMICII, test_loader_cls_MIMICII, \
+        loaders = (train_loader_cls_CheXpert, test_loader_cls_CheXpert, train_loader_cls_NIHChestXray14, test_loader_cls_NIHChestXray14, train_loader_cls_VinDRCXR, test_loader_cls_VinDRCXR, train_loader_cls_NIHShenzhen, test_loader_cls_NIHShenzhen, train_loader_cls_MIMICII, test_loader_cls_MIMICII, \
             train_loader_cls_TBX11k, test_loader_cls_TBX11k, train_loader_cls_NODE21, test_loader_cls_NODE21, train_loader_cls_ChestXDet, test_loader_cls_ChestXDet, \
             train_loader_cls_RSNApneumonia, test_loader_cls_RSNApneumonia, train_loader_cls_SIIMACRptx, test_loader_cls_SIIMACRptx, train_loader_cls_CANDIDptx, test_loader_cls_CANDIDptx, \
             train_loader_loc_TBX11k, test_loader_loc_TBX11k, dataset_val_loc_TBX11k, sampler_train_TBX11k, \
@@ -4482,7 +4516,10 @@ def dataloader_return(args):
             train_loader_loc_ChestXDet, test_loader_loc_ChestXDet, dataset_val_loc_ChestXDet, sampler_train_ChestXDet, \
             train_loader_loc_RSNApneumonia, test_loader_loc_RSNApneumonia, dataset_val_loc_RSNApneumonia, sampler_train_RSNApneumonia, \
             train_loader_loc_SiimACR, test_loader_loc_SiimACR, dataset_val_loc_SiimACR, sampler_train_SiimACR, \
-            train_loader_seg_ChestXDet, test_loader_seg_ChestXDet, train_loader_seg_SIIM, test_loader_seg_SIIM, train_loader_seg_CANDIDptx, test_loader_seg_CANDIDptx
+            train_loader_seg_ChestXDet, test_loader_seg_ChestXDet, train_loader_seg_SIIM, test_loader_seg_SIIM, train_loader_seg_CANDIDptx, test_loader_seg_CANDIDptx)
+        if args.smoke:
+            loaders = tuple(smoke_loader(name, loader) for name, loader in zip(FOUNDATION_X5_LOADER_NAMES, loaders))
+        return loaders
     
 
 

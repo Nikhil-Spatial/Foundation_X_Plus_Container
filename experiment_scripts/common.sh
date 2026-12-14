@@ -7,16 +7,51 @@ REPO_ROOT=$(cd "$EXPERIMENT_SCRIPTS_ROOT/.." && pwd)
 # Ark-6 teacher weights used to initialize the Swin-B backbone
 ARK_WEIGHTS=${ARK_WEIGHTS:-/data/jliang12/dongaoma/Ark_models/TSconsist_NoOD_MIMIC_CheXpert_ChestXray14_RSNAPneumonia_VinDrCXR_Shenzhen_ep200.pth.tar}
 
-# fx_launch_experiment <experiment_name> <seed> <start|resume> <smoke true|false> <tasks> <task epochs> <training args...>
+# fx_start_arguments <script> <script arguments...>
+# Reads "<seed> [--smoke] [--eval_split val|test]" into seed, smoke and eval_split.
+fx_start_arguments() {
+    local script="$1"
+    shift
+    local usage="Usage: $script <seed> [--smoke] [--eval_split val|test]"
+    if [[ $# -lt 1 ]]; then
+        echo "$usage" >&2
+        exit 2
+    fi
+    seed="$1"
+    shift
+    smoke=false
+    eval_split=val
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --smoke) smoke=true ;;
+            --eval_split)
+                eval_split="${2:-}"
+                shift
+                ;;
+            *)
+                echo "$usage" >&2
+                exit 2
+                ;;
+        esac
+        shift
+    done
+    if [[ "$eval_split" != val && "$eval_split" != test ]]; then
+        echo "--eval_split must be val or test" >&2
+        exit 2
+    fi
+}
+
+# fx_launch_experiment <experiment_name> <seed> <start|resume> <smoke true|false> <eval_split val|test (start only)> <tasks> <task epochs> <training args...>
 # Outputs go to <repo>/<experiment_name>_seed_<seed> (smoke runs: <experiment_name>_smoke_seed_<seed>).
 fx_launch_experiment() {
     local experiment_name="$1"
     local seed="$2"
     local mode="$3"
     local smoke="$4"
-    local tasks="$5"
-    local task_epochs="$6"
-    shift 6
+    local eval_split="$5"
+    local tasks="$6"
+    local task_epochs="$7"
+    shift 7
 
     if [[ ! "$seed" =~ ^[0-9]+$ ]]; then
         echo "Seed must be a non-negative integer: $seed" >&2
@@ -33,17 +68,30 @@ fx_launch_experiment() {
     fi
     local run_dir="$REPO_ROOT/$run_name"
 
+    if [[ "$tasks" == *rsnapneumoniaLOC* && ! -s "$REPO_ROOT/base/dataset/RSNA-Pneumonia/rsna_train_image_level.json" ]]; then
+        echo "RSNA localization files are missing. Run once from the repository root:" >&2
+        echo "  ./nvidia.sh python ../tools/consolidate_rsna_coco.py" >&2
+        return 1
+    fi
+
     if [[ "$mode" == start ]]; then
         if [[ -e "$run_dir" ]]; then
             echo "$run_dir already exists. Use the resume script, or a different seed." >&2
             return 1
         fi
+        mkdir -p "$run_dir"
+        echo "$eval_split" > "$run_dir/eval_split.txt"
     else
         if [[ ! -s "$run_dir/last_checkpoint.txt" ]]; then
             echo "No finished epoch to resume from in $run_dir" >&2
             return 1
         fi
         training_args+=(--resume "$(cat "$run_dir/last_checkpoint.txt")")
+        # Same evaluation split as when the run started
+        eval_split=val
+        if [[ -s "$run_dir/eval_split.txt" ]]; then
+            eval_split=$(cat "$run_dir/eval_split.txt")
+        fi
     fi
 
     training_args+=(
@@ -70,6 +118,7 @@ fx_launch_experiment() {
         --saveAllModel
         --num_workers 12
         --cyclictask "$tasks"
+        --eval_split "$eval_split"
         --total_epochs "$((task_epochs + 1))"
         --seed "$seed"
         --output_dir "../$run_name"

@@ -1,4 +1,4 @@
-DATASET_DIR = "/scratch/jliang12/data/" ## For SOL
+DATASET_DIR = "/data/jliang12/jpang12/dataset/" ## For SOL (same data root as the Ark container repo)
 # DATASET_DIR = "/scratch/nuislam/Data/" ## For PHX
 
 DATASETS_CONFIG = {
@@ -46,9 +46,9 @@ DATASETS_CONFIG = {
 
     # TBX11K - Classification - Localization
     "cls_tbx11k_root": DATASET_DIR + "tbx11k/TBX11K/",
-    "cls_tbx11k_trainList": "lists/TBX11K_train.txt",
+    "cls_tbx11k_trainList": DATASET_DIR + "tbx11k/TBX11K/lists/TBX11K_train.txt", ## was "lists/TBX11K_train.txt" (not in the repo)
     "cls_tbx11k_valList": None,
-    "cls_tbx11k_testList": "lists/TBX11K_val.txt",
+    "cls_tbx11k_testList": DATASET_DIR + "tbx11k/TBX11K/lists/TBX11K_val.txt", ## was "lists/TBX11K_val.txt" (not in the repo)
 
     "loc_tbx11k_trainTag": "tbx11k_catagnostic_train",
     "loc_tbx11k_testTag": "tbx11k_catagnostic_test",
@@ -93,30 +93,32 @@ DATASETS_CONFIG = {
     "cls_rsnapneumonia_testList": "/data/jliang12/nuislam/data_files_splits/rsna_pneumonia/RSNAPneumonia_test.txt",
 
     "loc_rsnapneumonia_trainTag": "rsnaPneumoniaDetection_Train",
-    "loc_rsnapneumonia_testTag": "rsnaPneumoniaDetection_Valid",
+    "loc_rsnapneumonia_valTag": "rsnaPneumoniaDetection_Valid",
+    "loc_rsnapneumonia_testTag": "rsnaPneumoniaDetection_Test",
     "loc_rsnapneumonia_root": DATASET_DIR + "rsna-pneumonia-detection-challenge/stage_2_train_images_png",
-    "loc_rsnapneumonia_trainList": "/data/jliang12/nuislam/data_files_splits/rsna_pneumonia/rsnaPneumoniaDetection_Train.json",
-    "loc_rsnapneumonia_valList": "/data/jliang12/nuislam/data_files_splits/rsna_pneumonia/rsnaPneumoniaDetection_Valid.json",
-    "loc_rsnapneumonia_testList": "/data/jliang12/nuislam/data_files_splits/rsna_pneumonia/rsnaPneumoniaDetection_Test.json'",
+    "loc_rsnapneumonia_trainList": "dataset/RSNA-Pneumonia/rsna_train_image_level.json",
+    "loc_rsnapneumonia_valList": "dataset/RSNA-Pneumonia/rsna_val_image_level.json",
+    "loc_rsnapneumonia_testList": "dataset/RSNA-Pneumonia/rsna_test_image_level.json",
 
     # SIIM-ACR - Classification - Localization - Segmentation
-    "cls_siimacr_root": DATASET_DIR + "siim_pneumothorax_segmentation/",
+    "cls_siimacr_root": DATASET_DIR + "Pneumothorax_segmentation/",
     "cls_siimacr_trainList": "/data/jliang12/nuislam/data_files_splits/siimacr_ptx/SIIMPTX_cls_train.txt",
     "cls_siimacr_valList": "/data/jliang12/nuislam/data_files_splits/siimacr_ptx/SIIMPTX_cls_val.txt",
     "cls_siimacr_testList": "/data/jliang12/nuislam/data_files_splits/siimacr_ptx/SIIMPTX_cls_test.txt",
 
     "loc_siimacr_trainTag": "siimacr_train",
-    "loc_siimacr_testTag": "siimacr_val",
-    "loc_siimacr_trainRoot": DATASET_DIR + "siim_pneumothorax_segmentation/train_jpeg",
-    "loc_siimacr_valRoot": DATASET_DIR + "siim_pneumothorax_segmentation/val_jpeg",
-    "loc_siimacr_testRoot": DATASET_DIR + "siim_pneumothorax_segmentation/test_jpeg",
+    "loc_siimacr_valTag": "siimacr_val",
+    "loc_siimacr_testTag": "siimacr_test",
+    "loc_siimacr_trainRoot": DATASET_DIR + "Pneumothorax_segmentation/train_jpeg",
+    "loc_siimacr_valRoot": DATASET_DIR + "Pneumothorax_segmentation/val_jpeg",
+    "loc_siimacr_testRoot": DATASET_DIR + "Pneumothorax_segmentation/test_jpeg",
     "loc_siimacr_trainList": "/data/jliang12/nuislam/data_files_splits/siimacr_ptx/siim_pneumothorax_train_coco.json",
     "loc_siimacr_valList": "/data/jliang12/nuislam/data_files_splits/siimacr_ptx/siim_pneumothorax_val_coco.json",
     "loc_siimacr_testList": "/data/jliang12/nuislam/data_files_splits/siimacr_ptx/siim_pneumothorax_test_coco.json",
 
-    "seg_siimacr_trainRoot": DATASET_DIR + "siim_pneumothorax_segmentation/train_jpeg",
+    "seg_siimacr_trainRoot": DATASET_DIR + "Pneumothorax_segmentation/train_jpeg",
     "seg_siimacr_trainList": "/data/jliang12/nuislam/data_files_splits/pxs/train.txt",
-    "seg_siimacr_testRoot": DATASET_DIR + "siim_pneumothorax_segmentation/test_jpeg",
+    "seg_siimacr_testRoot": DATASET_DIR + "Pneumothorax_segmentation/test_jpeg",
     "seg_siimacr_testList": "/data/jliang12/nuislam/data_files_splits/pxs/test.txt",
 
     # CANDID-PTX - Classification - Localization - Segmentation
@@ -127,7 +129,8 @@ DATASETS_CONFIG = {
     "cls_candidptx_testList": "dataset/CANDID-PTX/cls_loc/cls_test.txt",
 
     "loc_candidptx_trainTag": "candidptx_pneumothorax_train_full",
-    "loc_candidptx_testTag": "candidptx_pneumothorax_val",
+    "loc_candidptx_valTag": "candidptx_pneumothorax_val",
+    "loc_candidptx_testTag": "candidptx_pneumothorax_test",
     "loc_candidptx_root": "/data/jliang12/bmalamut/CANDID-PTX/png",
     "loc_candidptx_trainList": "dataset/CANDID-PTX/cls_loc/CANDID_PTX_train_1.json",
     "loc_candidptx_valList": "dataset/CANDID-PTX/cls_loc/CANDID_PTX_valid_1.json",

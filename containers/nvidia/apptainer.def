@@ -1,5 +1,5 @@
 Bootstrap: docker
-pytorch/pytorch@sha256:58d848c38665fd3ed20bee65918255cb083637c860eb4fae67face2fb2ff5702
+From: pytorch/pytorch@sha256:58d848c38665fd3ed20bee65918255cb083637c860eb4fae67face2fb2ff5702
 
 %environment
     export PYTHONUNBUFFERED=1

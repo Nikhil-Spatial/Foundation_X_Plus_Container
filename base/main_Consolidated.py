@@ -40,7 +40,7 @@ from sklearn.metrics import roc_auc_score, accuracy_score
 from torchmetrics.functional.classification import multilabel_accuracy
 # Segmentation from Jiaxuan
 from utils_segmentation import load_popar_weight, AverageMeter, save_model, save_model2, dice_score, mean_dice_coef, torch_dice_coef_loss, exp_lr_scheduler_with_warmup, step_decay, load_swin_pretrained
-from datasets_medical import build_transform_segmentation, dataloader_return, dataloader_return_CANDIDPTX, PXSDataset, MontgomeryDataset, JSRTClavicleDataset, JSRTHeartDataset,JSRTLungDataset, VinDrRibCXRDataset, ChestXDetDataset, JSRTLungDataset, VindrCXRHeartDataset
+from datasets_medical import build_transform_segmentation, dataloader_return, FOUNDATION_X5_LOADER_NAMES, PXSDataset, MontgomeryDataset, JSRTClavicleDataset, JSRTHeartDataset,JSRTLungDataset, VinDrRibCXRDataset, ChestXDetDataset, JSRTLungDataset, VindrCXRHeartDataset
 from timm.utils import NativeScaler, ModelEma
 from models.load_weights_model import load_weights, load_weights_resume, load_weights_resume2, load_weights_foundationX
 import math
@@ -52,6 +52,7 @@ from engineClsSeg import evaluate as evaluateLocSepFunc
 
 import pandas as pd
 import csv
+import glob
 
 from util import box_ops
 
@@ -103,9 +104,10 @@ def get_args_parser():
     parser.add_argument('--classification_dataset', default='imagenet')
     parser.add_argument('--imgsize', type=int, default=224) 
     parser.add_argument('--batch_size', type=int, default=12)
-    parser.add_argument('--batch_size_cls', type=int, default=None, help='CANDID-PTX classification batch size (default: --batch_size)')
-    parser.add_argument('--batch_size_seg', type=int, default=None, help='CANDID-PTX segmentation batch size (default: --batch_size)')
+    parser.add_argument('--batch_size_cls', type=int, default=None, help='Classification batch size (default: --batch_size)')
+    parser.add_argument('--batch_size_seg', type=int, default=None, help='Segmentation batch size (default: --batch_size)')
     parser.add_argument('--smoke', action='store_true', help='Quick test run on a few images')
+    parser.add_argument('--eval_split', default='val', choices=['val', 'test'], help='Split for the evaluation after each epoch (datasets without a validation split use test). The test split is always used at the end of training')
     parser.add_argument('--numClasses', type=int, default=1000, help='segmentation or classification class number') 
     parser.add_argument('--backbonemodel', default='Swin-L', help='Swin-T, Swin-B, Swin-L') 
 
@@ -696,6 +698,125 @@ def evaluateSegSepFunc(epoch, datasetname__, task_todo, model, model_ema, test_l
         with open(args.output_dir+'/export_csvFile.csv', 'a') as f:
             writer = csv.writer(f)
             writer.writerow(fields)
+
+## Final Test ----------------------------------------------------------------------------------------------
+FINAL_TEST_TASKS = [ ## (task, kind, dataset name, head, test loader, CLS: classification type | LOC: test dataset | SEG: localization head)
+    ('chexpertCLS', 'CLS', "CheXpert", "CHEXPERT_CLS", 'test_loader_cls_CheXpert', 'nonBinary'),
+    ('nihchestxray14CLS', 'CLS', "NIHChestXray14", "NIHCHESTXRAY14_CLS", 'test_loader_cls_NIHChestXray14', 'nonBinary'),
+    ('vindrcxrCLS', 'CLS', "VinDRCXR", "VINDRCXR_CLS", 'test_loader_cls_VinDRCXR', 'nonBinary'),
+    ('nihshenzenCLS', 'CLS', "NIHShenzhen", "NIHSHENZEN_CLS", 'test_loader_cls_NIHShenzhen', 'nonBinary'),
+    ('mimic2CLS', 'CLS', "MIMICII", "MIMIC2_CLS", 'test_loader_cls_MIMICII', 'nonBinary'),
+    ('tbx11kCLS', 'CLS', "TBX11k", "TBX11K_CLS", 'test_loader_cls_TBX11k', None),
+    ('node21CLS', 'CLS', "Node21", "NODE21_CLS", 'test_loader_cls_NODE21', None),
+    ('candidptxCLS', 'CLS', "CANDID-PTX", "CANDIDPTX_CLS", 'test_loader_cls_CANDIDptx', 'nonBinary'),
+    ('rsnapneumoniaCLS', 'CLS', "RSNApneumonia", "RNSNAPNEUMONIA_CLS", 'test_loader_cls_RSNApneumonia', 'nonBinary'),
+    ('chestxdetCLS', 'CLS', "ChestX-Det", "CHESTXDET_CLS", 'test_loader_cls_ChestXDet', 'nonBinary'),
+    ('siimacrCLS', 'CLS', "SIIM-ACRpneumothorax", "SIIMACR_CLS", 'test_loader_cls_SIIMACRptx', 'nonBinary'),
+    ('tbx11kLOC', 'LOC', "TBX11k", "TBX11K_LOC", 'test_loader_loc_TBX11k', 'dataset_val_loc_TBX11k'),
+    ('node21LOC', 'LOC', "Node21", "NODE21_LOC", 'test_loader_loc_Node21', 'dataset_val_loc_Node21'),
+    ('candidptxLOC', 'LOC', "CANDID-PTX", "CANDIDPTX_LOC", 'test_loader_loc_CANDIDptx', 'dataset_val_loc_CANDIDptx'),
+    ('rsnapneumoniaLOC', 'LOC', "RSNApneumonia", "RSNAPNUMONIA_LOC", 'test_loader_loc_RSNApneumonia', 'dataset_val_loc_RSNApneumonia'),
+    ('chestxdetLOC', 'LOC', "ChestX-Det", "CHESTXDET_LOC", 'test_loader_loc_ChestXDet', 'dataset_val_loc_ChestXDet'),
+    ('siimacrLOC', 'LOC', "SIIM-ACRpneumothorax", "SIIMACR_LOC", 'test_loader_loc_SiimACR', 'dataset_val_loc_SiimACR'),
+    ('candidptxSEG', 'SEG', "CANDID-PTX", "CANDIDPTX_SEG", 'test_loader_seg_CANDIDptx', "CANDIDPTX_LOC"),
+    ('chestxdetSEG', 'SEG', "ChestX-Det", "CHESTXDET_SEG", 'test_loader_seg_ChestXDet', "CHESTXDET_LOC"),
+    ('siimacrSEG', 'SEG', "SIIM-ACRpneumothorax", "SIIMACR_SEG", 'test_loader_seg_SIIM', "SIIMACR_LOC"),
+]
+
+def final_test(epoch, task_todo, model, model_ema, criterion, criterion_CLS, criterion_ema, postprocessors, postprocessors_ema, TaskHead_number, wo_class_error, logger, log_writter_DETECTION, last_checkpoint):
+    ## Test split, every task of the run:
+    ##   final-test/last : model after the last epoch (Student and Teacher)
+    ##   final-test/best : for each task, the checkpoint of the epoch with the best result in export_csvFile.csv, chosen for Student and Teacher separately
+    ##                     (Classification: AUC, Localization: mAP50_95 (COCO AP@[.50:.95]), Segmentation: DICE)
+    eval_splits_used = dict(args.eval_splits_used)
+    loaders = dict(zip(FOUNDATION_X5_LOADER_NAMES, dataloader_return(args, eval_split="test")))
+    tasks = [task for task in FINAL_TEST_TASKS if task[0] in args.cyclictask]
+    output_dir_TRAIN = args.output_dir
+    columns = ['Epoch', 'Dataset', 'Task-Train', 'Model', 'Task-Test', 'AUC', 'mAP40','mAP50','mAP50_95', 'DICE']
+    metric_column = {'CLS': 'AUC', 'LOC': 'mAP50_95', 'SEG': 'DICE'}
+    task_test_name = {'CLS': 'Classification_', 'LOC': 'Localization_', 'SEG': 'Segmentation_'}
+
+    def test_tasks(test_epoch, output_dir, tasks_to_test):
+        os.makedirs(output_dir, exist_ok=True)
+        pd.DataFrame(columns=columns).to_csv(output_dir+'/export_csvFile.csv', index=False)
+        args.output_dir = output_dir
+        try:
+            for task_name, kind, datasetname__, head_name, loader_name, extra in tasks_to_test:
+                print("[Final Test] Epoch {} {} {}".format(test_epoch, task_name, output_dir), file=log_writter_DETECTION)
+                if kind == 'CLS':
+                    evaluateClsSepFunc(test_epoch, datasetname__, task_todo, model, model_ema, criterion_CLS, log_writter_DETECTION, DATASETS_HEADS[head_name], extra, loaders[loader_name])
+                if kind == 'LOC':
+                    model.task_DetHead = DATASETS_HEADS[head_name]
+                    if model_ema is not None:
+                        model_ema.task_DetHead = DATASETS_HEADS[head_name]
+                    evaluateLocSepFunc(test_epoch, datasetname__, task_todo, model, criterion, postprocessors, model_ema, criterion_ema, postprocessors_ema, loaders[loader_name], get_coco_api_from_dataset(loaders[extra]), TaskHead_number, DATASETS_HEADS[head_name], wo_class_error, logger)
+                if kind == 'SEG':
+                    model.task_DetHead = DATASETS_HEADS[extra]
+                    if model_ema is not None:
+                        model_ema.task_DetHead = DATASETS_HEADS[extra]
+                    evaluateSegSepFunc(test_epoch, datasetname__, task_todo, model, model_ema, loaders[loader_name], DATASETS_HEADS[head_name], log_writter_DETECTION)
+                torch.cuda.synchronize()
+                torch.cuda.empty_cache()
+                gc.collect()
+        finally:
+            args.output_dir = output_dir_TRAIN
+        with open(output_dir+'/export_csvFile.csv') as f:
+            return list(csv.DictReader(f))
+
+    ## Last epoch
+    test_tasks(epoch, output_dir_TRAIN+'/final-test/last', tasks)
+
+    ## Best epoch of each task, from the evaluation after each epoch
+    with open(output_dir_TRAIN+'/export_csvFile.csv') as f:
+        history = list(csv.DictReader(f))
+    best = {} ## (task, Student/Teacher) -> (epoch, value)
+    for task_name, kind, datasetname__, _, _, _ in tasks:
+        for model_name in ['Student', 'Teacher']:
+            values = []
+            for row in history:
+                if row['Dataset'] == datasetname__ and row['Task-Test'] == task_test_name[kind]+datasetname__ and row['Model'] == model_name:
+                    try:
+                        value = float(row[metric_column[kind]])
+                    except ValueError:
+                        continue
+                    if value == value: ## not NaN
+                        values.append((value, int(row['Epoch'])))
+            if len(values) > 0:
+                value, best_epoch = max(values, key=lambda v: (v[0], -v[1])) ## earliest epoch if equal
+                best[(task_name, model_name)] = (best_epoch, value)
+    best_rows = []
+    best_epochs = {}
+    for best_epoch in sorted(set(e for e, _ in best.values())):
+        checkpoint_files = glob.glob(os.path.join(output_dir_TRAIN, 'ckpt_E'+str(best_epoch)+'_TH*.pth'))
+        if len(checkpoint_files) != 1:
+            print("[Final Test] Checkpoint of epoch {} not found, best-epoch test skipped for it".format(best_epoch))
+            print("[Final Test] Checkpoint of epoch {} not found, best-epoch test skipped for it".format(best_epoch), file=log_writter_DETECTION)
+            continue
+        checkpoint = torch.load(checkpoint_files[0], map_location='cpu')
+        model.load_state_dict(checkpoint['model'])
+        if model_ema is not None:
+            model_ema.load_state_dict(checkpoint['teacher_model'])
+        del checkpoint
+        tasks_epoch = [task for task in tasks if best_epoch in [best.get((task[0], 'Student'), (None,))[0], best.get((task[0], 'Teacher'), (None,))[0]]]
+        rows = test_tasks(best_epoch, output_dir_TRAIN+'/final-test/best/E'+str(best_epoch), tasks_epoch)
+        for task_name, kind, datasetname__, _, _, _ in tasks_epoch:
+            for row in rows:
+                if row['Dataset'] == datasetname__ and row['Task-Test'] == task_test_name[kind]+datasetname__ and best.get((task_name, row['Model']), (None,))[0] == best_epoch:
+                    best_rows.append(row)
+                    best_epochs.setdefault(task_name, {})[row['Model']] = {'epoch': best_epoch, metric_column[kind]: best[(task_name, row['Model'])][1], 'chosen_on_split': eval_splits_used.get(task_name)}
+    os.makedirs(output_dir_TRAIN+'/final-test/best', exist_ok=True)
+    pd.DataFrame(best_rows, columns=columns).to_csv(output_dir_TRAIN+'/final-test/best/export_csvFile.csv', index=False)
+    with open(output_dir_TRAIN+'/final-test/best/best_epochs.json', 'w') as f:
+        json.dump(best_epochs, f, indent=2)
+
+    ## Back to the last epoch model
+    if last_checkpoint is not None and len(best) > 0:
+        checkpoint = torch.load(last_checkpoint, map_location='cpu')
+        model.load_state_dict(checkpoint['model'])
+        if model_ema is not None:
+            model_ema.load_state_dict(checkpoint['teacher_model'])
+        del checkpoint
+
 
 def train_one_epoch_SEGMENTATION(model, train_loader, optimizer, loss_scaler, epoch, head_number=None, log_writter_SEGMENTATION=None, model_ema=None, momen=None, coff=None, criterionMSE=None, train_type='uF'):
     model.train(True)
@@ -3358,6 +3479,8 @@ def main(args):
             train_loader_loc_RSNApneumonia, test_loader_loc_RSNApneumonia, dataset_val_loc_RSNApneumonia, sampler_train_RSNApneumonia, \
             train_loader_loc_SiimACR, test_loader_loc_SiimACR, dataset_val_loc_SiimACR, sampler_train_SiimACR, \
             train_loader_seg_ChestXDet, test_loader_seg_ChestXDet, train_loader_seg_SIIM, test_loader_seg_SIIM, train_loader_seg_CANDIDptx, test_loader_seg_CANDIDptx = dataloader_return(args)
+            with open(args.output_dir + '/eval_splits.json', 'w') as f: ## Split used for the evaluation after each epoch, per task
+                json.dump(args.eval_splits_used, f, indent=2)
             base_ds_TBX11k = get_coco_api_from_dataset(dataset_val_loc_TBX11k)
             base_ds_Node21 = get_coco_api_from_dataset(dataset_val_loc_Node21)
             base_ds_ChestXDet = get_coco_api_from_dataset(dataset_val_loc_ChestXDet)
@@ -11074,7 +11197,7 @@ def main(args):
                         model = Freeze_Backbone_SegmentationDecoder(model)
                         if args.opt == 'adamw_and_sgd':
                             optimizer = optimizer_sgd
-                        train_lossAVG, train_lossDiceAvg, train_lossConsAvg1, train_lossConsAvg2, model_ema = train_one_epoch_SEGMENTATION_SharedLocSeg(model, train_loader_seg_ChestXDet, optimizer, loss_scaler, epoch, head_number=DATASETS_HEADS["CHESTXDET_SEG"], log_writter_SEGMENTATION=log_writter_DETECTION, model_ema=model_ema, momen=momentum_schedule_SEG, coff=coff, criterionMSE=criterionMSE, train_type='F', postprocessors=postprocessors)
+                        train_lossAVG, train_lossDiceAvg, train_lossConsAvg1, train_lossConsAvg2, model_ema = train_one_epoch_SEGMENTATION(model, train_loader_seg_ChestXDet, optimizer, loss_scaler, epoch, head_number=DATASETS_HEADS["CHESTXDET_SEG"], log_writter_SEGMENTATION=log_writter_DETECTION, model_ema=model_ema, momen=momentum_schedule_SEG, coff=coff, criterionMSE=criterionMSE, train_type='F')
                         print( "Epoch {:04d}: Train Segmentation ChestXDet Loss {:.5f} {:.5f} {:.5f} {:.5f} ".format(epoch, train_lossAVG, train_lossDiceAvg, train_lossConsAvg1, train_lossConsAvg2), file=log_writter_DETECTION )
                         fields=[epoch, 'ChestX-Det', task_todo, '-', '-', str(train_lossDiceAvg), str((train_lossConsAvg1+train_lossConsAvg2)/2) ] # AUC_SliceLevel_Res
                         with open(args.output_dir+'/export_csvFile_TRAIN.csv', 'a') as f: # export_csvFile_train = pd.DataFrame(columns=['Epoch', 'Dataset', 'Task-Train', 'Cls_Loss', 'Loc_Loss','Seg_Loss'])
@@ -11090,7 +11213,7 @@ def main(args):
                     model = unFreeze_Backbone_SegmentationDecoder(model)
                     if args.opt == 'adamw_and_sgd':
                         optimizer = optimizer_sgd
-                    train_lossAVG, train_lossDiceAvg, train_lossConsAvg1, train_lossConsAvg2, model_ema = train_one_epoch_SEGMENTATION_SharedLocSeg(model, train_loader_seg_ChestXDet, optimizer, loss_scaler, epoch, head_number=DATASETS_HEADS["CHESTXDET_SEG"], log_writter_SEGMENTATION=log_writter_DETECTION, model_ema=model_ema, momen=momentum_schedule_SEG, coff=coff, criterionMSE=criterionMSE, train_type='uF', postprocessors=postprocessors)
+                    train_lossAVG, train_lossDiceAvg, train_lossConsAvg1, train_lossConsAvg2, model_ema = train_one_epoch_SEGMENTATION(model, train_loader_seg_ChestXDet, optimizer, loss_scaler, epoch, head_number=DATASETS_HEADS["CHESTXDET_SEG"], log_writter_SEGMENTATION=log_writter_DETECTION, model_ema=model_ema, momen=momentum_schedule_SEG, coff=coff, criterionMSE=criterionMSE, train_type='uF')
                     print( "Epoch {:04d}: Train Segmentation ChestXDet Loss {:.5f} {:.5f} {:.5f} {:.5f} ".format(epoch, train_lossAVG, train_lossDiceAvg, train_lossConsAvg1, train_lossConsAvg2), file=log_writter_DETECTION )
                     fields=[epoch, 'ChestX-Det', task_todo, '-', '-', str(train_lossDiceAvg), str((train_lossConsAvg1+train_lossConsAvg2)/2) ] # AUC_SliceLevel_Res
                     with open(args.output_dir+'/export_csvFile_TRAIN.csv', 'a') as f: # export_csvFile_train = pd.DataFrame(columns=['Epoch', 'Dataset', 'Task-Train', 'Cls_Loss', 'Loc_Loss','Seg_Loss'])
@@ -11203,7 +11326,7 @@ def main(args):
                         model = Freeze_Backbone_SegmentationDecoder(model)
                         if args.opt == 'adamw_and_sgd':
                             optimizer = optimizer_sgd
-                        train_lossAVG, train_lossDiceAvg, train_lossConsAvg1, train_lossConsAvg2, model_ema = train_one_epoch_SEGMENTATION_SharedLocSeg(model, train_loader_seg_SIIM, optimizer, loss_scaler, epoch, head_number=DATASETS_HEADS["SIIMACR_SEG"], log_writter_SEGMENTATION=log_writter_DETECTION, model_ema=model_ema, momen=momentum_schedule_SEG, coff=coff, criterionMSE=criterionMSE, train_type='F', postprocessors=postprocessors)
+                        train_lossAVG, train_lossDiceAvg, train_lossConsAvg1, train_lossConsAvg2, model_ema = train_one_epoch_SEGMENTATION(model, train_loader_seg_SIIM, optimizer, loss_scaler, epoch, head_number=DATASETS_HEADS["SIIMACR_SEG"], log_writter_SEGMENTATION=log_writter_DETECTION, model_ema=model_ema, momen=momentum_schedule_SEG, coff=coff, criterionMSE=criterionMSE, train_type='F')
                         print( "Epoch {:04d}: Train Segmentation SIIMACR Loss {:.5f} {:.5f} {:.5f} {:.5f} ".format(epoch, train_lossAVG, train_lossDiceAvg, train_lossConsAvg1, train_lossConsAvg2), file=log_writter_DETECTION )
                         fields=[epoch, 'SIIM-ACR', task_todo, '-', '-', str(train_lossDiceAvg), str((train_lossConsAvg1+train_lossConsAvg1)/2)] # AUC_SliceLevel_Res
                         with open(args.output_dir+'/export_csvFile_TRAIN.csv', 'a') as f: # export_csvFile_train = pd.DataFrame(columns=['Epoch', 'Dataset', 'Task-Train', 'Cls_Loss', 'Loc_Loss','Seg_Loss'])
@@ -11219,7 +11342,7 @@ def main(args):
                     model = unFreeze_Backbone_SegmentationDecoder(model)
                     if args.opt == 'adamw_and_sgd':
                         optimizer = optimizer_sgd
-                    train_lossAVG, train_lossDiceAvg, train_lossConsAvg1, train_lossConsAvg2, model_ema = train_one_epoch_SEGMENTATION_SharedLocSeg(model, train_loader_seg_SIIM, optimizer, loss_scaler, epoch, head_number=DATASETS_HEADS["SIIMACR_SEG"], log_writter_SEGMENTATION=log_writter_DETECTION, model_ema=model_ema, momen=momentum_schedule_SEG, coff=coff, criterionMSE=criterionMSE, train_type='uF', postprocessors=postprocessors)
+                    train_lossAVG, train_lossDiceAvg, train_lossConsAvg1, train_lossConsAvg2, model_ema = train_one_epoch_SEGMENTATION(model, train_loader_seg_SIIM, optimizer, loss_scaler, epoch, head_number=DATASETS_HEADS["SIIMACR_SEG"], log_writter_SEGMENTATION=log_writter_DETECTION, model_ema=model_ema, momen=momentum_schedule_SEG, coff=coff, criterionMSE=criterionMSE, train_type='uF')
                     print( "Epoch {:04d}: Train Segmentation SIIMACR Loss {:.5f} {:.5f} {:.5f} {:.5f} ".format(epoch, train_lossAVG, train_lossDiceAvg, train_lossConsAvg1, train_lossConsAvg2), file=log_writter_DETECTION )
                     fields=[epoch, 'SIIM-ACR', task_todo, '-', '-', str(train_lossDiceAvg), str((train_lossConsAvg1+train_lossConsAvg1)/2) ] # AUC_SliceLevel_Res
                     with open(args.output_dir+'/export_csvFile_TRAIN.csv', 'a') as f: # export_csvFile_train = pd.DataFrame(columns=['Epoch', 'Dataset', 'Task-Train', 'Cls_Loss', 'Loc_Loss','Seg_Loss'])
@@ -11477,33 +11600,9 @@ def main(args):
                     gc.collect()
 
 
-            ### Final Test (CANDID-PTX only runs): test split, last epoch ###
-            if did_model_train == True and epoch == args.total_epochs - 1 and all(task.startswith('candidptx') for task in args.cyclictask.split(',')):
-                _, test_loader_cls_FINAL, _, test_loader_loc_FINAL, dataset_test_loc_FINAL, _, _, test_loader_seg_FINAL = dataloader_return_CANDIDPTX(args, eval_split="test")
-                output_dir_VAL = args.output_dir
-                for task_name in ['candidptxCLS', 'candidptxLOC', 'candidptxSEG']:
-                    if task_name not in args.cyclictask:
-                        continue
-                    args.output_dir = output_dir_VAL + '/final-test/' + {'candidptxCLS': 'classification', 'candidptxLOC': 'localization', 'candidptxSEG': 'segmentation'}[task_name]
-                    os.makedirs(args.output_dir, exist_ok=True)
-                    export_csvFile = pd.DataFrame(columns=['Epoch', 'Dataset', 'Task-Train', 'Model', 'Task-Test', 'AUC', 'mAP40','mAP50','mAP50_95', 'DICE'])
-                    export_csvFile.to_csv(args.output_dir+'/export_csvFile.csv', index=False)
-                    if task_name == 'candidptxCLS':
-                        evaluateClsSepFunc(epoch, "CANDID-PTX", task_todo, model, model_ema, criterion_CLS, log_writter_DETECTION, DATASETS_HEADS["CANDIDPTX_CLS"], 'nonBinary', test_loader_cls_FINAL)
-                    if task_name == 'candidptxLOC':
-                        model.task_DetHead = DATASETS_HEADS["CANDIDPTX_LOC"]
-                        if model_ema is not None:
-                            model_ema.task_DetHead = DATASETS_HEADS["CANDIDPTX_LOC"]
-                        evaluateLocSepFunc(epoch, "CANDID-PTX", task_todo, model, criterion, postprocessors, model_ema, criterion_ema, postprocessors_ema, test_loader_loc_FINAL, get_coco_api_from_dataset(dataset_test_loc_FINAL), TaskHead_number, DATASETS_HEADS["CANDIDPTX_LOC"], wo_class_error, logger)
-                    if task_name == 'candidptxSEG':
-                        model.task_DetHead = DATASETS_HEADS["CANDIDPTX_LOC"]
-                        if model_ema is not None:
-                            model_ema.task_DetHead = DATASETS_HEADS["CANDIDPTX_LOC"]
-                        evaluateSegSepFunc(epoch, "CANDID-PTX", task_todo, model, model_ema, test_loader_seg_FINAL, DATASETS_HEADS["CANDIDPTX_SEG"], log_writter_DETECTION)
-                    torch.cuda.synchronize()
-                    torch.cuda.empty_cache()
-                    gc.collect()
-                args.output_dir = output_dir_VAL
+            ### Final Test: test split, last epoch and best evaluation epochs ###
+            if did_model_train == True and epoch == args.total_epochs - 1:
+                final_test(epoch, task_todo, model, model_ema, criterion, criterion_CLS, criterion_ema, postprocessors, postprocessors_ema, TaskHead_number, wo_class_error, logger, log_writter_DETECTION, save_file if args.saveAllModel == True else None)
 
             if args.saveAllModel == True and did_model_train == True: ## Epoch is trained, saved and evaluated: resume from this checkpoint
                 with open(args.output_dir + '/last_checkpoint.txt', 'w') as f:

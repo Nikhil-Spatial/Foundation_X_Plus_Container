@@ -10,13 +10,13 @@ if [[ $# -ne 1 ]]; then
 fi
 
 seed="$1"
-smoke=false
 
 fx_launch_experiment \
     candid_cls_loc_seg \
     "$seed" \
     resume \
-    "$smoke" \
+    false \
+    "" \
     candidptxCLS,candidptxLOC,candidptxSEG \
     300 \
     --batch_size 4 --batch_size_cls 24 --batch_size_seg 24
