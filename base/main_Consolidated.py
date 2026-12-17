@@ -10388,12 +10388,14 @@ def main(args):
                     coff = (momentum_schedule[epoch] - 0.9) * 5 # Epoch-wise
                 coff = 0.5
 
+            ## step_decay has a 20-epoch warmup: a schedule of 20 epochs or less gives a learning rate of 0, so smoke runs use a 200-epoch schedule
+            lr_total_epochs = 200 if args.smoke else args.total_epochs - 1
             if args.opt == 'adamw' or args.opt == 'sgd':
                 if TaskHead_number in active_heads:  ### LR update --->  Backbone -- Segmentor -- Localizer
-                    lrBackbone_ = step_decay(epoch, args.lr_backbone, args.total_epochs - 1, step_inc=20)
-                    lrSegmentor_ = step_decay(epoch, args.lr_segmentor, args.total_epochs - 1, step_inc=20)
-                    lrLocalizerEnc_ = step_decay(epoch, args.lr_locEnc, args.total_epochs - 1, step_inc=20)
-                    lrLocalizerDec_ = step_decay(epoch, args.lr_locDec, args.total_epochs - 1, step_inc=20)
+                    lrBackbone_ = step_decay(epoch, args.lr_backbone, lr_total_epochs, step_inc=20)
+                    lrSegmentor_ = step_decay(epoch, args.lr_segmentor, lr_total_epochs, step_inc=20)
+                    lrLocalizerEnc_ = step_decay(epoch, args.lr_locEnc, lr_total_epochs, step_inc=20)
+                    lrLocalizerDec_ = step_decay(epoch, args.lr_locDec, lr_total_epochs, step_inc=20)
                     if len(optimizer.param_groups) > 1:
                         optimizer.param_groups[0]['lr'] = lrBackbone_
                         optimizer.param_groups[1]['lr'] = lrSegmentor_
@@ -10436,11 +10438,11 @@ def main(args):
                         print('Epoch{} - TaskHead{} - learning_rate: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[0]['lr']), file=log_writter_DETECTION)
             elif args.opt == 'adamw_and_sgd':
                 if TaskHead_number in active_heads:  ### LR update --->  Backbone -- Segmentor -- Localizer
-                    lrBackbone_ = step_decay(epoch, args.lr_backbone, args.total_epochs - 1, step_inc=20)
-                    lrBackbone2_ = step_decay(epoch, args.lr_backbone2, args.total_epochs - 1, step_inc=20)
-                    lrSegmentor_ = step_decay(epoch, args.lr_segmentor, args.total_epochs - 1, step_inc=20)
-                    lrLocalizerEnc_ = step_decay(epoch, args.lr_locEnc, args.total_epochs - 1, step_inc=20)
-                    lrLocalizerDec_ = step_decay(epoch, args.lr_locDec, args.total_epochs - 1, step_inc=20)
+                    lrBackbone_ = step_decay(epoch, args.lr_backbone, lr_total_epochs, step_inc=20)
+                    lrBackbone2_ = step_decay(epoch, args.lr_backbone2, lr_total_epochs, step_inc=20)
+                    lrSegmentor_ = step_decay(epoch, args.lr_segmentor, lr_total_epochs, step_inc=20)
+                    lrLocalizerEnc_ = step_decay(epoch, args.lr_locEnc, lr_total_epochs, step_inc=20)
+                    lrLocalizerDec_ = step_decay(epoch, args.lr_locDec, lr_total_epochs, step_inc=20)
 
                     optimizer_sgd.param_groups[0]['lr'] = lrBackbone2_
                     optimizer_sgd.param_groups[1]['lr'] = lrSegmentor_
