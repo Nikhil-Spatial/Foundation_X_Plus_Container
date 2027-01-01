@@ -9,5 +9,3 @@
 from .dino import build_dino
 # from .dino_F6_consolidated import build_dino
 
-def build_model(args):
-    return build(args)

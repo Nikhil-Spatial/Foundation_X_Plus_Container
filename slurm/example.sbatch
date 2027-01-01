@@ -15,7 +15,7 @@
 #   sbatch --job-name=candid_seg slurm/example.sbatch candid_seg resume 100
 #   sbatch --job-name=multi_cls slurm/example.sbatch multi_cls start 100 --eval_split test
 # Experiments: the folder names in experiment_scripts/ (candid_*, multi_*, all_datasets)
-# Options after the seed (start only): --smoke, --eval_split val|test
+# Options after the seed (start only): --smoke, --eval_split val|test, --ema_momentum_schedule
 # A run that hits the time limit continues with "resume".
 set -euo pipefail
 

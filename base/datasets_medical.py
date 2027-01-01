@@ -118,140 +118,6 @@ def build_ts_transformations():
 #     ],p=1)
 #
 #   return AUGMENTATIONS_TRAIN
-def build_transform_segmentation():
-    pass
-
-#__________________________________________SIIM Pneumothorax segmentation dataset --------------------------------------------------
-class PXSDataset(Dataset):
-
-    def __init__(self, image_path_file, image_size=(448,448),mode= "train"):
-        self.img_list = []
-        self.img_label = []
-        self.image_size = image_size
-
-        self.mode = mode
-        self.transformSequence = {
-            'train': Compose([
-                # HorizontalFlip(p=0.5),
-                OneOf([
-                    RandomBrightnessContrast(),
-                    RandomGamma(),
-                ], p=0.3),
-                OneOf([
-                    ElasticTransform(alpha=120, sigma=120 * 0.05, alpha_affine=120 * 0.03),
-                    GridDistortion(),
-                    OpticalDistortion(distort_limit=2, shift_limit=0.5),
-                ], p=0.3),
-                RandomSizedCrop(min_max_height=(int(0.7*self.image_size[0]), self.image_size[1]),
-                                height=self.image_size[0], width=self.image_size[1],p=0.25),
-                Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225), max_pixel_value=255),
-                ToTensorV2()
-            ],p=1),
-            'val': Compose([
-                Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225), max_pixel_value=255),
-                ToTensorV2()
-            ])
-        }
-
-        for pathImageDirectory, pathDatasetFile in image_path_file:
-            with open(pathDatasetFile, "r") as fileDescriptor:
-                line = fileDescriptor.readline().strip()
-                while line:
-                    self.img_list.append(join(pathImageDirectory, line.split(',')[0]))
-                    self.img_label.append(join(pathImageDirectory, line.split(',')[1]))
-                    line = fileDescriptor.readline().strip()
-
-
-    def __len__(self):
-        return len(self.img_list)
-
-    def rle2mask(self,rle, width, height):
-        mask = np.zeros(width * height)
-        if rle == "-1":
-            return mask.reshape(width, height)
-        array = np.asarray([int(x) for x in rle.split()])
-        starts = array[0::2]
-        lengths = array[1::2]
-
-        current_position = 0
-        for index, start in enumerate(starts):
-            current_position += start
-            mask[current_position:current_position + lengths[index]] = 255
-            current_position += lengths[index]
-
-        return mask.reshape(width, height).T
-
-    def __getitem__(self, idx):
-        imagePath = self.img_list[idx]
-        maskPath = self.img_label[idx]
-
-        imageData = cv2.resize(cv2.imread(imagePath,cv2.IMREAD_COLOR),self.image_size, interpolation=cv2.INTER_AREA)
-        maskData = cv2.resize(cv2.imread(maskPath,cv2.IMREAD_GRAYSCALE),self.image_size, interpolation=cv2.INTER_AREA)
-
-
-        dic = self.transformSequence[self.mode](image=imageData, mask=maskData)
-        img = dic['image']
-        mask = (dic['mask'])/255.
-
-        return img, mask
-
-
-
-class MontgomeryDataset(Dataset):
-
-    def __init__(self, image_path_file, image_size=(448,448), mode= "train"):
-
-        self.img_list = []
-        self.img_label = []
-        self.image_size = image_size
-        self.mode = mode
-        self.transformSequence = {
-            'train': Compose([
-                Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225), max_pixel_value=1),
-                # HorizontalFlip(),
-                ShiftScaleRotate(rotate_limit=10),
-                RandomBrightnessContrast(),
-                ToTensorV2()
-            ]),
-            'val': Compose([
-                Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225), max_pixel_value=1),
-                ToTensorV2()
-            ])
-        }
-        for pathImageDirectory, pathDatasetFile in image_path_file:
-            with open(pathDatasetFile, "r") as fileDescriptor:
-                line = fileDescriptor.readline().strip()
-                while line:
-                    self.img_list.append(join(pathImageDirectory + "/CXR_png", line))
-                    self.img_label.append(
-                        (join(pathImageDirectory+"/ManualMask/leftMask", line),(join(pathImageDirectory+"/ManualMask/rightMask", line)))
-                         )
-                    line = fileDescriptor.readline().strip()
-
-
-    def __len__(self):
-        return len(self.img_list)
-
-
-    def __getitem__(self, idx):
-        imagePath = self.img_list[idx]
-        maskPath = self.img_label[idx]
-
-        imageData = cv2.resize(cv2.imread(imagePath,cv2.IMREAD_COLOR),self.image_size, interpolation=cv2.INTER_AREA)
-        imageData = rearrange(imageData, 'h w c-> c h w')/255
-
-        leftMaskData = cv2.resize(cv2.imread(maskPath[0],cv2.IMREAD_GRAYSCALE),self.image_size, interpolation=cv2.INTER_AREA)
-        rightMaskData = cv2.resize(cv2.imread(maskPath[1],cv2.IMREAD_GRAYSCALE),self.image_size, interpolation=cv2.INTER_AREA)
-
-        maskData = leftMaskData + rightMaskData
-        maskData[maskData>0] =255
-        maskData = maskData/255
-        imageData = imageData.transpose((1, 2, 0))
-        dic = self.transformSequence[self.mode](image=imageData, mask=maskData)
-        img = dic['image']
-        mask = (dic['mask'])
-
-        return img, mask
 
 
 class JSRTLeftLungDataset(Dataset):
@@ -1028,18 +894,18 @@ class chestxdet_dataset(Dataset):  # only Segmentation ## From Anni
         self.mode = mode
         self.transformSequence = {
             'train': Compose([
-                Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225), max_pixel_value=1),
                 HorizontalFlip(),
                 ShiftScaleRotate(rotate_limit=10),
                 RandomBrightnessContrast(),
+                Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225), max_pixel_value=255), ## Last: augmentations work on the 0-255 image (RandomBrightnessContrast clips float images to 0-1)
                 ToTensorV2()
             ]),
             'valid': Compose([
-                Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225), max_pixel_value=1),
+                Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225), max_pixel_value=255),
                 ToTensorV2()
             ]),
             'test': Compose([
-                Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225), max_pixel_value=1),
+                Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225), max_pixel_value=255),
                 ToTensorV2()
             ])
         }
@@ -1103,7 +969,7 @@ class chestxdet_dataset(Dataset):  # only Segmentation ## From Anni
         mask = (dic['mask'])
         # mask = mask.unsqueeze(0)
         mask = rearrange(mask, 'h w c-> c h w')
-        img = img/255
+        ## img is already scaled by Normalize (max_pixel_value=255)
         mask = mask/255
         # print("[CHECK ChestXDet Train Set] img", self.mode, img.min(), img.max(), "mask", mask.min(), mask.max(), mask.shape)
         return img, mask
@@ -1346,166 +1212,6 @@ class ShenzhenCXR(Dataset):
 
     return len(self.img_list)
 
-
-class VinDrRibCXRDataset(Dataset):
-    def __init__(self, image_path_file, image_size, mode):
-        self.pathImageDirectory, pathDatasetFile = image_path_file
-        self.image_size = image_size
-        self.mode = mode
-        self.transformSequence = {
-            'train': Compose([
-                Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225), max_pixel_value=1),
-                # HorizontalFlip(),
-                ShiftScaleRotate(rotate_limit=10),
-                RandomBrightnessContrast(),
-                ToTensorV2()
-            ]),
-            'val': Compose([
-                Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225), max_pixel_value=1),
-                ToTensorV2()
-            ])
-        }
-        self.rib_labels =  ['R1','R2','R3','R4','R5','R6','R7','R8','R9','R10',
-                           'L1','L2','L3','L4','L5','L6','L7','L8','L9','L10']
-        f = open(pathDatasetFile)
-        data= json.load(f)
-
-        self.img_list = data['img']
-
-        self.label_list = data
-
-    def __getitem__(self, index):
-        imagePath = self.img_list[str(index)]
-        imageData = cv2.imread(os.path.join(self.pathImageDirectory, imagePath), cv2.IMREAD_COLOR)
-        label0 = []
-        for name in self.rib_labels:
-            pts = self.label_list[name][str(index)]
-            label = np.zeros((imageData.shape[:2]), dtype=np.uint8)
-            if pts != 'None':
-                pts = np.array([[[int(pt['x']), int(pt['y'])]] for pt in pts])
-                label = cv2.fillPoly(label, [pts], 1)
-                label = cv2.resize(label, self.image_size,interpolation=cv2.INTER_AREA)
-            label0.append(label)
-        label0 = np.stack(label0)
-        label0 = label0.transpose((1, 2, 0))
-
-        imageData = cv2.resize(imageData,self.image_size, interpolation=cv2.INTER_AREA)
-        imageData = rearrange(imageData, 'h w c-> c h w')/255
-        imageData = imageData.transpose((1, 2, 0))
-        dic = self.transformSequence[self.mode] (image=imageData, mask=label0)
-        img = dic['image']
-        mask = (dic['mask'].permute(2, 0, 1))
-
-        return img, mask
-
-
-
-    def __len__(self):
-
-        return len(self.img_list)
-
-
-
-
-class ShenzhenDataset(Dataset):
-    def __init__(self, pathImageDirectory, pathDatasetFile, cxr_embedding,image_size):
-        self.img_list = []
-        self.img_label = []
-        self.cxr_embedding = cxr_embedding
-        self.image_size = image_size
-        self.diseases_LIST = ['TB']
-        self.transformSequence_img = transforms.Compose([
-            torch.from_numpy,
-            transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
-        ])
-
-        if self.cxr_embedding:
-            self.img_list = np.load(pathImageDirectory)
-            with open(pathDatasetFile, "r") as fr:
-                line = fr.readline().strip()
-                while line:
-                    lineItems = line.split()
-                    imageLabel = lineItems[1:]
-                    imageLabel = [int(i) for i in imageLabel]
-                    self.img_label.append(imageLabel)
-                    line = fr.readline()
-            np.random.shuffle(self.img_list)
-        else:
-            with open(pathDatasetFile, "r") as fr:
-                line = fr.readline().strip()
-                while line:
-                    lineItems = line.split()
-                    imagePath = os.path.join(pathImageDirectory, lineItems[0])
-                    imageLabel = lineItems[1:]
-                    imageLabel = [int(i) for i in imageLabel]
-                    self.img_list.append(imagePath)
-                    self.img_label.append(imageLabel)
-                    line = fr.readline()
-
-
-    def __getitem__(self, index):
-        imagePath = self.img_list[index]
-        imageLabel = torch.FloatTensor(self.img_label[index])
-        if not self.cxr_embedding:
-            imageData = cv2.resize(cv2.imread(imagePath, cv2.IMREAD_COLOR),( self.image_size, self.image_size), interpolation=cv2.INTER_AREA)
-            imageData = rearrange(imageData, 'h w c-> c h w')/255
-            imageData = self.transformSequence_img(imageData)
-        else:
-            imageData = imagePath
-        return imageData, imageLabel
-    def __len__(self):
-
-        return len(self.img_list)
-
-
-class VinDrCXRDataset(Dataset):
-    def __init__(self, pathImageDirectory, pathDatasetFile, cxr_embedding,image_size):
-        self.img_list = []
-        self.img_label = []
-        self.cxr_embedding = cxr_embedding
-        self.image_size = image_size
-        self.transformSequence_img = transforms.Compose([
-            torch.from_numpy,
-            transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
-        ])
-
-        if self.cxr_embedding:
-            self.img_list = np.load(pathImageDirectory)
-            with open(pathDatasetFile, "r") as fr:
-                line = fr.readline().strip()
-                while line:
-                    lineItems = line.split()
-                    imageLabel = lineItems[1:]
-                    imageLabel = [int(i) for i in imageLabel]
-                    self.img_label.append(imageLabel)
-                    line = fr.readline()
-            np.random.shuffle(self.img_list)
-        else:
-            with open(pathDatasetFile, "r") as fr:
-                line = fr.readline().strip()
-                while line:
-                    lineItems = line.split()
-                    imagePath = os.path.join(pathImageDirectory, lineItems[0]+".jpeg")
-                    imageLabel = lineItems[1:]
-                    imageLabel = [int(i) for i in imageLabel]
-                    self.img_list.append(imagePath)
-                    self.img_label.append(imageLabel)
-                    line = fr.readline()
-
-
-    def __getitem__(self, index):
-        imagePath = self.img_list[index]
-        imageLabel = torch.FloatTensor(self.img_label[index])
-        if not self.cxr_embedding:
-            imageData = cv2.resize(cv2.imread(imagePath, cv2.IMREAD_COLOR),( self.image_size, self.image_size), interpolation=cv2.INTER_AREA)
-            imageData = rearrange(imageData, 'h w c-> c h w')/255
-            imageData = self.transformSequence_img(imageData)
-        else:
-            imageData = imagePath
-        return imageData, imageLabel
-    def __len__(self):
-
-        return len(self.img_list)
 
 ## Classification on NODE21 Dataset
 class NODE21(Dataset):
@@ -1794,7 +1500,6 @@ class SIIM_PXSDataset(Dataset):
         self.mode = mode
         self.transformSequence = {
             'train': Compose([
-                Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225), max_pixel_value=1),
                 HorizontalFlip(),
                 ShiftScaleRotate(rotate_limit=10),
                 RandomBrightnessContrast(),
@@ -1802,14 +1507,15 @@ class SIIM_PXSDataset(Dataset):
                 # ElasticTransform(alpha=120, sigma=120 * 0.05, alpha_affine=120 * 0.03), # new
                 # GridDistortion(), # new
                 # OpticalDistortion(distort_limit=2, shift_limit=0.5), # new
+                Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225), max_pixel_value=255), ## Last: augmentations work on the 0-255 image (RandomBrightnessContrast clips float images to 0-1)
                 ToTensorV2()
             ]),
             'valid': Compose([
-                Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225), max_pixel_value=1),
+                Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225), max_pixel_value=255),
                 ToTensorV2()
             ]),
             'test': Compose([
-                Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225), max_pixel_value=1),
+                Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225), max_pixel_value=255),
                 ToTensorV2()
             ])
         }
@@ -1883,7 +1589,7 @@ class SIIM_PXSDataset(Dataset):
         img = dic['image']
         mask = (dic['mask'])
         mask = mask.unsqueeze(0)
-        img = img/255
+        ## img is already scaled by Normalize (max_pixel_value=255)
         mask = mask/255
 
         # print("image data:", img.shape, torch.min(img), torch.max(img))
@@ -1913,20 +1619,20 @@ class Candid_PTX_PXSDataset(Dataset):
         self.transformSequence = {
             'train': Compose([
                 Resize(self.image_size[0], self.image_size[1], cv2.INTER_AREA),
-                Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225), max_pixel_value=1),
                 ShiftScaleRotate(rotate_limit=10),
                 RandomBrightnessContrast(),
+                Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225), max_pixel_value=255), ## Last: augmentations work on the 0-255 image (RandomBrightnessContrast clips float images to 0-1)
                 ToTensorV2()
             ]),
             'valid': Compose([
                 Resize(self.image_size[0], self.image_size[1], cv2.INTER_AREA),
 
-                Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225), max_pixel_value=1),
+                Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225), max_pixel_value=255),
                 ToTensorV2()
             ]),
             'test': Compose([
                 Resize(self.image_size[0], self.image_size[1], cv2.INTER_AREA),
-                Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225), max_pixel_value=1),
+                Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225), max_pixel_value=255),
                 ToTensorV2()
             ])
         }
@@ -2003,7 +1709,7 @@ class Candid_PTX_PXSDataset(Dataset):
         img = dic['image']
         mask = (dic['mask'])
         mask = mask.unsqueeze(0)
-        img = img/255
+        ## img is already scaled by Normalize (max_pixel_value=255)
         mask = mask/255
 
         # print("image data:", img.shape, torch.min(img), torch.max(img))
@@ -2280,104 +1986,6 @@ class CheXpert(Dataset):
   def __len__(self):
     return len(self.img_list)
 
-
-
-
-
-
-class LinearProbeDataset(Dataset):
-    def __init__(self, input_embedding_path, input_lbl_path, dataset):
-        self.input_embedding = np.load(input_embedding_path)
-        self.input_lbl = np.load(input_lbl_path)
-        self.random_shuffle()
-        self.dataset = dataset
-
-    def __getitem__(self, index):
-        imageData = self.input_embedding[index]
-
-
-        if self.dataset == "chexpert":
-            label = []
-            for l in self.input_lbl[index]:
-                if l == -1:
-                    label.append(random.uniform(0.55, 0.85))
-                else:
-                    label.append(l)
-            imageLabel = torch.FloatTensor(label)
-        else:
-            imageLabel = torch.FloatTensor(self.input_lbl[index])
-
-        return imageData, imageLabel
-
-    def random_shuffle(self):
-        idx = np.random.permutation(range(len(self.input_embedding)))
-        self.input_embedding = self.input_embedding[idx,:]
-        self.input_lbl = self.input_lbl[idx,:]
-
-    def __len__(self):
-        return len(self.input_embedding)
-
-# Nate's Objects365 dataloader (deprecated)
-class Objects365Dataset(Dataset):
-    def __init__(self, annotations_file, img_dir, transform=None):
-        self.img_dir = img_dir
-        self.transform = transform
-        
-        # load ann file
-        with open(annotations_file, 'r') as f:
-            data = json.load(f)
-        
-        self.img_list = []
-        self.img_label = {}
-        self.img_paths = {}
-        self.transforms = transforms.Compose([
-            transforms.ToTensorV2(), # why V2?
-        ])
-        
-        # extract full image paths
-        for img_info in data['images']:
-            img_id = img_info['id']
-            self.img_list.append(img_id)
-            path = img_info['file_name']
-            # fix the path to match file structure as in /jliang12/data/objects365
-            path = path.replace("images/v2/", "").replace("images/v1/", "")
-            self.img_paths[img_id] = path
-        
-        # extract annotations for each image
-        for ann in data['annotations']:
-            img_id = ann['image_id']
-            if img_id not in self.img_label:
-                self.img_label[img_id] = []
-            self.img_label[img_id].append(ann)
-        
-    def __len__(self):
-        return len(self.img_list)
-
-    def __getitem__(self, idx):
-        img_id = self.img_list[idx]
-        
-        # load image
-        img_path = os.path.join(self.img_dir, self.img_paths[img_id])
-        image = Image.open(img_path).convert("RGB")
-        
-        # get annotations for the image
-        annotations = self.img_label[img_id]
-        
-        # extract bounding boxes and labels
-        bboxes = [ann['bbox'] for ann in annotations]
-        labels = [ann['category_id'] for ann in annotations]
-        
-        if self.transform:
-            image = self.transform(image)
-        
-        # return item as dict
-        item = {
-            'image': image,
-            'bboxes': torch.tensor(bboxes, dtype=torch.float32),
-            'labels': torch.tensor(labels, dtype=torch.int64)
-        }
-        
-        return item
 
 import matplotlib.pyplot as plt
 import numpy as np

@@ -8,11 +8,11 @@ REPO_ROOT=$(cd "$EXPERIMENT_SCRIPTS_ROOT/.." && pwd)
 ARK_WEIGHTS=${ARK_WEIGHTS:-/data/jliang12/dongaoma/Ark_models/TSconsist_NoOD_MIMIC_CheXpert_ChestXray14_RSNAPneumonia_VinDrCXR_Shenzhen_ep200.pth.tar}
 
 # fx_start_arguments <script> <script arguments...>
-# Reads "<seed> [--smoke] [--eval_split val|test]" into seed, smoke and eval_split.
+# Reads "<seed> [--smoke] [--eval_split val|test] [--ema_momentum_schedule]" into seed, smoke, eval_split and ema_momentum_schedule.
 fx_start_arguments() {
     local script="$1"
     shift
-    local usage="Usage: $script <seed> [--smoke] [--eval_split val|test]"
+    local usage="Usage: $script <seed> [--smoke] [--eval_split val|test] [--ema_momentum_schedule]"
     if [[ $# -lt 1 ]]; then
         echo "$usage" >&2
         exit 2
@@ -21,9 +21,11 @@ fx_start_arguments() {
     shift
     smoke=false
     eval_split=val
+    ema_momentum_schedule=false
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --smoke) smoke=true ;;
+            --ema_momentum_schedule) ema_momentum_schedule=true ;;
             --eval_split)
                 eval_split="${2:-}"
                 shift
@@ -81,6 +83,9 @@ fx_launch_experiment() {
         fi
         mkdir -p "$run_dir"
         echo "$eval_split" > "$run_dir/eval_split.txt"
+        if [[ "${ema_momentum_schedule:-false}" == true ]]; then
+            echo true > "$run_dir/ema_momentum_schedule.txt"
+        fi
     else
         if [[ ! -s "$run_dir/last_checkpoint.txt" ]]; then
             echo "No finished epoch to resume from in $run_dir" >&2
@@ -92,6 +97,10 @@ fx_launch_experiment() {
         if [[ -s "$run_dir/eval_split.txt" ]]; then
             eval_split=$(cat "$run_dir/eval_split.txt")
         fi
+    fi
+    # Teacher EMA momentum: fixed 0.80 as in the paper, or the cosine schedule (--ema_momentum_schedule at start, kept on resume)
+    if [[ -s "$run_dir/ema_momentum_schedule.txt" ]]; then
+        training_args+=(--ema_momentum_schedule)
     fi
 
     training_args+=(

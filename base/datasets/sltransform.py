@@ -1,7 +1,6 @@
 # modified from https://github.com/anhtuan85/Data-Augmentation-for-Object-Detection/blob/master/augmentation.ipynb
 
 import PIL #version 1.2.0
-from PIL import Image #version 6.1.0
 import torch
 import os
 import torchvision.transforms.functional as F
@@ -9,7 +8,6 @@ import numpy as np
 import random
 
 from .random_crop import random_crop
-from util.box_ops import box_cxcywh_to_xyxy, box_xyxy_to_cxcywh
 
 class AdjustContrast:
     def __init__(self, contrast_factor):
@@ -155,18 +153,6 @@ def rotate(image, boxes, angle):
 #     box_xyxy = torch.cat((box_x1y1, box_x2y2), dim=-1)
 #     return box_xyxy
 
-class Rotate:
-    def __init__(self, angle=10) -> None:
-        self.angle = angle
-
-    def __call__(self, img, target):
-        w,h = img.size
-        whwh = torch.Tensor([w, h, w, h])
-        boxes_xyxy = box_cxcywh_to_xyxy(target['boxes']) * whwh
-        img, boxes_new = rotate(img, boxes_xyxy, self.angle)
-        target['boxes'] = box_xyxy_to_cxcywh(boxes_new).to(boxes_xyxy.dtype) / (whwh + 1e-3)
-        return img, target
-
 
 class RandomCrop:
     def __init__(self) -> None:
@@ -185,20 +171,6 @@ class RandomCrop:
         return img, target
 
 
-class RandomCropDebug:
-    def __init__(self) -> None:
-        pass
-
-    def __call__(self, img, target):
-        boxes_xyxy = target['boxes'].clone()
-        labels = target['labels'].clone()
-        img, new_boxes, new_labels, _ = random_crop(img, boxes_xyxy, labels)
-        target['boxes'] = new_boxes
-        target['labels'] = new_labels
-
-
-        return img, target
-        
 class RandomSelectMulti(object):
     """
     Randomly selects between transforms1 and transforms2,
@@ -212,36 +184,3 @@ class RandomSelectMulti(object):
         if self.p == -1:
             return random.choice(self.transformslist)(img, target)
 
-
-class Albumentations:
-    def __init__(self):
-        import albumentations as A
-        self.transform = A.Compose([
-            A.Blur(p=0.01),
-            A.MedianBlur(p=0.01),
-            A.ToGray(p=0.01),
-            A.CLAHE(p=0.01),
-            A.RandomBrightnessContrast(p=0.005),
-            A.RandomGamma(p=0.005),
-            A.ImageCompression(quality_lower=75, p=0.005)],
-            bbox_params=A.BboxParams(format='pascal_voc', label_fields=['class_labels']))
-
-    def __call__(self, img, target, p=1.0):
-        """
-        Input:
-            target['boxes']: xyxy, unnormalized data.
-        
-        """
-        boxes_raw = target['boxes']
-        labels_raw = target['labels']
-        img_np = np.array(img)
-        if self.transform and random.random() < p:
-            new_res = self.transform(image=img_np, bboxes=boxes_raw, class_labels=labels_raw)  # transformed
-            boxes_new = torch.Tensor(new_res['bboxes']).to(boxes_raw.dtype).reshape_as(boxes_raw)
-            img_np = new_res['image']
-            labels_new = torch.Tensor(new_res['class_labels']).to(labels_raw.dtype)
-        img_new = Image.fromarray(img_np)
-        target['boxes'] = boxes_new
-        target['labels'] = labels_new
-        
-        return img_new, target

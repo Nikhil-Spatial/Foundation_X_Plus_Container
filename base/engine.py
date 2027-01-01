@@ -8,10 +8,9 @@ import os
 import sys
 from typing import Iterable
 
-from util.utils import slprint, to_device
+from util.utils import to_device
 
 import torch
-import copy
 import util.misc as utils
 from datasets.coco_eval import CocoEvaluator
 from datasets.panoptic_eval import PanopticEvaluator
@@ -22,7 +21,6 @@ from sklearn.manifold import TSNE
 from collections import OrderedDict
 import matplotlib.pyplot as plt
 import time
-import psutil # added for memory leak debugging
 import gc
 from memory_profiler import profile, memory_usage # added for memory leak debugging
 import memory_profiler
@@ -56,6 +54,8 @@ def ema_update_teacher(model, teacher, momentum_schedule, it, total_epochs_args)
         # else:
         #     m = momentum_schedule[9]
         m = 0.80
+        if momentum_schedule is not None: ## --ema_momentum_schedule: momentum of this epoch (None otherwise)
+            m = momentum_schedule[min(it, len(momentum_schedule) - 1)]
         for param_q, param_k in zip(model.parameters(), teacher.parameters()):
             param_k.data.mul_(m).add_((1 - m) * param_q.detach().data)
         # Also EMA the buffers (BatchNorm running stats) -- parameters() skips them, so the
@@ -76,62 +76,6 @@ def ema_update_teacher(model, teacher, momentum_schedule, it, total_epochs_args)
 #         for param_q, param_k in zip(model.parameters(), teacher.parameters()):
 #             param_k.data.mul_(m).add_((1 - m) * param_q.detach().data)
 
-
-
-def train_ignore_labels_multiLabelTraining(outputs, label2ignore=None):
-    if label2ignore == None:
-        return outputs
-
-    out_logits, out_bbox = outputs['pred_logits'], outputs['pred_boxes']
-    ### for JJJ in range(0, len(igmoreLabelList)):
-    for III in range(0, len(out_logits)): ## For each samples in the batch
-        ignore_index_label = label2ignore ## Ignore predictions for Heart
-        probabilities = out_logits[III].sigmoid()
-        
-        ignore_index_list_labels = (torch.argmax(probabilities, dim=-1) == ignore_index_label).nonzero()
-        raw_ignore_index_list_labels_values = ignore_index_list_labels[:,0]
-        available_indices = [index for index in range(0, out_logits.shape[1]) if index not in raw_ignore_index_list_labels_values]
-
-        if len(available_indices) == 0:
-            continue
-        
-        filtered_out_logits = out_logits[III].clone()
-        filtered_out_logits[raw_ignore_index_list_labels_values] = out_logits[III, available_indices[0]] ## Using the first available index value
-        filtered_out_bbox = out_bbox[III].clone()
-        filtered_out_bbox[raw_ignore_index_list_labels_values] = out_bbox[III, available_indices[0]]
-
-        out_logits[III] = filtered_out_logits
-        out_bbox[III] = filtered_out_bbox
-
-    outputs['pred_logits']  = out_logits
-    outputs['pred_boxes'] = out_bbox
-
-
-    # for JJJ in range(0, len(outputs['aux_outputs'])):
-    #     out_logits, out_bbox = outputs['aux_outputs'][JJJ]['pred_logits'], outputs['aux_outputs'][JJJ]['pred_boxes']
-    #     print("AUX out_logits", JJJ, out_logits.shape)
-    #     for III in range(0, len(out_logits)): ## For each samples in the batch
-    #         ignore_index_label = label2ignore ## Ignore predictions for Heart
-    #         print("AUX out_logits", JJJ, III, out_logits[III].shape)
-
-    #         probabilities = out_logits[III].sigmoid()
-            
-    #         ignore_index_list_labels = (torch.argmax(probabilities, dim=-1) == ignore_index_label).nonzero()
-    #         raw_ignore_index_list_labels_values = ignore_index_list_labels[:,0]
-    #         available_indices = [index for index in range(0, out_logits.shape[1]) if index not in raw_ignore_index_list_labels_values]
-            
-    #         filtered_out_logits = out_logits[III].clone()
-    #         filtered_out_logits[raw_ignore_index_list_labels_values] = out_logits[III, available_indices[0]] ## Using the first available index value
-
-    #         filtered_out_bbox = out_bbox[III].clone()
-    #         filtered_out_bbox[raw_ignore_index_list_labels_values] = out_bbox[III, available_indices[0]]
-
-    #         out_logits[III] = filtered_out_logits
-    #         out_bbox[III] = filtered_out_bbox
-
-    #     outputs['aux_outputs'][JJJ]['pred_logits'], outputs['aux_outputs'][JJJ]['pred_boxes'] = out_logits, out_bbox
-
-    return outputs
 
 # def train_ignore_labels_multiLabelTraining(outputs, label2ignore=None):
 #     if label2ignore is None:
@@ -213,17 +157,16 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
             losses = sum(loss_dict[k] * weight_dict[k] for k in loss_dict.keys() if k in weight_dict)
 
         if model_ema is not None:
-            model_org_temp = copy.deepcopy(model)
-            model_org_temp.eval()
-            # with torch.no_grad():
-            with torch.cuda.amp.autocast(enabled=args.amp):
-                if need_tgt_for_training:
-                    _, features_cons, features_Encons = model_org_temp(samples, targets)
-                    _, features_cons_ema, features_Encons_ema = model_ema(samples, targets)
-                else:
-                    _, features_cons, features_Encons = model_org_temp(samples)
-                    _, features_cons_ema, features_Encons_ema = model_ema(samples)
-            del model_org_temp
+            ## Consistency with the teacher on the student's own features from the forward pass above, so the
+            ## consistency loss trains the student (a deepcopy of the student was used before: its gradient went into the copy)
+            with torch.no_grad():
+                with torch.cuda.amp.autocast(enabled=args.amp):
+                    if need_tgt_for_training:
+                        _, features_cons_ema, features_Encons_ema = model_ema(samples, targets)
+                    else:
+                        _, features_cons_ema, features_Encons_ema = model_ema(samples)
+            if outputs['dn_meta'] is not None: ## Denoising queries come first in the student's decoder output; the teacher (eval mode) has none
+                features_cons = features_cons[:, :, outputs['dn_meta']['pad_size']:, :]
             loss_cons = criterionMSE(features_cons, features_cons_ema)
             loss_cons_2 = criterionMSE(features_Encons, features_Encons_ema)
             losses = (1-coff)*losses + coff*( (loss_cons+loss_cons_2)/2 )
@@ -282,6 +225,8 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
         if 'class_error' in loss_dict_reduced:
             metric_logger.update(class_error=loss_dict_reduced['class_error'])
         metric_logger.update(lr=optimizer.param_groups[0]["lr"])
+        if model_ema is not None: ## Consistency losses with the teacher (decoder, encoder)
+            metric_logger.update(loss_cons=loss_cons.item(), loss_cons_2=loss_cons_2.item())
 
         _cnt += 1
         if args.debug:
@@ -295,7 +240,7 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
         criterion.tuning_matching(epoch)
 
     if args.modelEMA == "True_Epoch":
-        ema_update_teacher(model, model_ema, momen, epoch, args.total_epochs)
+        ema_update_teacher(model, model_ema, momen if args.ema_momentum_schedule else None, epoch, args.total_epochs)
         ### model_ema = model # should ignore later
 
 
@@ -428,13 +373,6 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
 #         resstat.update({f'weight_{k}': v for k,v in criterion.weight_dict.items()})
 #     return resstat, model_ema
 
-
-
-
-# debug for memory leak issues
-def log_memory_usage():
-    process = psutil.Process(os.getpid())
-    print(f"Memory usage: {process.memory_info().rss / 1024 ** 2} MB")
 
 # @torch.no_grad()
 def evaluate(model, criterion, postprocessors, data_loader, base_ds, device, output_dir, DetHead=None, wo_class_error=False, args=None, logger=None):

@@ -3,6 +3,21 @@ import numpy as np
 import copy
 
 
+def add_missing_optimizer_groups(optimizer, optimizer_state):
+	## Checkpoints saved before the localization parameter groups 7-8 were added have fewer groups:
+	## add the missing groups (no saved state), so the checkpoint loads. These layers train from the resumed epoch on.
+	saved_groups = optimizer_state['param_groups']
+	if len(saved_groups) < len(optimizer.param_groups):
+		print("[Warning] Checkpoint optimizer has", len(saved_groups), "parameter groups, the optimizer has", len(optimizer.param_groups), "-- adding the missing groups without saved state")
+		next_id = sum(len(group['params']) for group in saved_groups)
+		for group in optimizer.state_dict()['param_groups'][len(saved_groups):]:
+			group = dict(group)
+			group['params'] = list(range(next_id, next_id + len(group['params'])))
+			next_id += len(group['params'])
+			saved_groups.append(group)
+	return optimizer_state
+
+
 def load_weights(model, args):
 
 	if args.backbone_dir is not None:
@@ -160,7 +175,7 @@ def load_weights_resume(model, model_ema, optimizer, args):
 			print(state_return_msg)
 		else:
 			model_ema = model
-		optimizer.load_state_dict(checkpoint['optimizer'])
+		optimizer.load_state_dict(add_missing_optimizer_groups(optimizer, checkpoint['optimizer']))
 		print("Optimizer Loaded...")
 		
 		start_epoch = checkpoint['epoch']
@@ -228,8 +243,8 @@ def load_weights_resume2(model, model_ema, optimizer_adamw, optimizer_sgd, args)
 		state_return_msg = model_ema.load_state_dict(checkpoint['teacher_model'], strict=True)
 		print("Teacher Model Loaded...")
 		print(state_return_msg)
-		optimizer_adamw.load_state_dict(checkpoint['optimizer_adamw'])
-		optimizer_sgd.load_state_dict(checkpoint['optimizer_sgd'])
+		optimizer_adamw.load_state_dict(add_missing_optimizer_groups(optimizer_adamw, checkpoint['optimizer_adamw']))
+		optimizer_sgd.load_state_dict(add_missing_optimizer_groups(optimizer_sgd, checkpoint['optimizer_sgd']))
 		print("Optimizer Loaded...")
 		
 		start_epoch = checkpoint['epoch']

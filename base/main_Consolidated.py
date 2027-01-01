@@ -39,8 +39,8 @@ from engine import evaluate, train_one_epoch, test, test_NAD
 from sklearn.metrics import roc_auc_score, accuracy_score
 from torchmetrics.functional.classification import multilabel_accuracy
 # Segmentation from Jiaxuan
-from utils_segmentation import load_popar_weight, AverageMeter, save_model, save_model2, dice_score, mean_dice_coef, torch_dice_coef_loss, exp_lr_scheduler_with_warmup, step_decay, load_swin_pretrained
-from datasets_medical import build_transform_segmentation, dataloader_return, FOUNDATION_X5_LOADER_NAMES, PXSDataset, MontgomeryDataset, JSRTClavicleDataset, JSRTHeartDataset,JSRTLungDataset, VinDrRibCXRDataset, ChestXDetDataset, JSRTLungDataset, VindrCXRHeartDataset
+from utils_segmentation import AverageMeter, save_model, save_model2, dice_score, mean_dice_coef, torch_dice_coef_loss, step_decay
+from datasets_medical import dataloader_return, FOUNDATION_X5_LOADER_NAMES, JSRTClavicleDataset, JSRTHeartDataset,JSRTLungDataset, ChestXDetDataset, JSRTLungDataset, VindrCXRHeartDataset
 from timm.utils import NativeScaler, ModelEma
 from models.load_weights_model import load_weights, load_weights_resume, load_weights_resume2, load_weights_foundationX
 import math
@@ -48,7 +48,6 @@ import math
 from timm.scheduler import create_scheduler
 from timm.optim import create_optimizer, create_optimizer_v2, optimizer_kwargs
 
-from engineClsSeg import evaluate as evaluateLocSepFunc
 
 import pandas as pd
 import csv
@@ -108,6 +107,7 @@ def get_args_parser():
     parser.add_argument('--batch_size_seg', type=int, default=None, help='Segmentation batch size (default: --batch_size)')
     parser.add_argument('--smoke', action='store_true', help='Quick test run on a few images')
     parser.add_argument('--eval_split', default='val', choices=['val', 'test'], help='Split for the evaluation after each epoch (datasets without a validation split use test). The test split is always used at the end of training')
+    parser.add_argument('--ema_momentum_schedule', action='store_true', help='Teacher EMA momentum follows the cosine schedules (0.8 to 1.0 for classification and localization, 0.5 to 1.0 for segmentation) instead of the fixed 0.80 of the paper')
     parser.add_argument('--numClasses', type=int, default=1000, help='segmentation or classification class number') 
     parser.add_argument('--backbonemodel', default='Swin-L', help='Swin-T, Swin-B, Swin-L') 
 
@@ -219,35 +219,6 @@ def get_args_parser():
     return parser
 
 
-def l2_regularizer(weights):
-  """
-  Calculates the sum of squared L2 norms of all weights in the given list.
-
-  Args:
-    weights: A list of torch.Tensor representing the weights of the encoder.
-
-  Returns:
-    A torch.Tensor representing the sum of squared L2 norms of all weights.
-  """
-  regularization_term = 0
-  # for w in weights:
-  for n,w in weights.items():
-    regularization_term += torch.norm(w).pow(2)
-  return regularization_term
-
-def save_image(input,idx):
-    from PIL import Image
-
-    def disparity_normalization(disp):  # disp is an array in uint8 data type
-        _min = np.amin(disp)
-        _max = np.amax(disp)
-        disp_norm = (disp - _min) * 255.0 / (_max - _min)
-        return np.uint8(disp_norm)
-
-    im = disparity_normalization(input)
-    im = Image.fromarray(im)
-    im.save("{}.jpeg".format(idx))
-
 def Freeze_Backbone_and_Localization_Encoder(model):
     for name, param in model.named_parameters():
         if ('backbone' in name) and ('segmentation_' not in name): # BACKBONE only
@@ -271,6 +242,10 @@ def Freeze_Backbone_and_Localization_Encoder_and_Localization_Decoder(model, Dec
 
     for name, param in model.named_parameters(): ## Newly added by NAD
         if ('transformer.enc_output' in name) or ('transformer.enc_output_norm' in name) or ('transformer.enc_outputMem_LinearProjection' in name): ## Localizer Encoder -> Query Selection Box Selection parts
+            param.requires_grad = False
+
+    for name, param in model.named_parameters():
+        if ('input_proj' in name) or ('transformer.level_embed' in name) or ('label_enc' in name): ## Shared Localizer parts: Input Projections, Level Embeddings, Denoising Label Embeddings
             param.requires_grad = False
 
     for name, param in model.named_parameters():
@@ -323,40 +298,6 @@ def Freeze_Backbone_unFreezeClassifierHeads(model):
         param.requires_grad = False
     for name, param in model.named_parameters():
         if ('classification_heads' in name): # BACKBONE only
-            param.requires_grad = True
-    return model
-
-def MakeEverything_Trainable(model):
-    for param in model.parameters():
-        param.requires_grad = True
-
-
-## Freeze_Backbone Freeze_Localization_Encoder  unFreeze_Backbone  unFreeze_Localization_Encoder
-def Freeze_Backbone(model):
-    for name, param in model.named_parameters():
-        if ('backbone' in name) and ('segmentation_' not in name): # BACKBONE only
-            param.requires_grad = False
-    return model
-
-def Freeze_Localization_Encoder(model):
-    for name, param in model.named_parameters():
-        if ('transformer.encoder' in name): ## Only Localization Encoder
-            param.requires_grad = False
-
-    for name, param in model.named_parameters(): ## Newly added by NAD
-        if ('transformer.enc_output' in name) or ('transformer.enc_output_norm' in name) or ('transformer.enc_outputMem_LinearProjection' in name): ## Localizer Encoder -> Query Selection Box Selection parts
-            param.requires_grad = True
-    return model
-
-def unFreeze_Backbone(model):
-    for name, param in model.named_parameters():
-        if ('backbone' in name) and ('segmentation_' not in name): # BACKBONE only
-            param.requires_grad = True
-    return model
-
-def unFreeze_Localization_Encoder(model):
-    for name, param in model.named_parameters():
-        if ('transformer.encoder' in name): ## Only Localization Encoder
             param.requires_grad = True
     return model
 
@@ -415,13 +356,6 @@ def Freeze_SegBackbone(model): ## Freeze only Backbone(SegEnc) for Segmentation 
     # return model
 
 
-def reinitialize_zero_weights(m):
-    for name, param in m.named_parameters():
-        if '.weight' in name and torch.sum(param.data) == 0:
-            nn.init.xavier_uniform_(param.data)
-    return m
-
-
 def ema_update_buffers(model, teacher, m):
     """EMA the student's buffers into the teacher (BatchNorm running_mean / running_var).
 
@@ -446,6 +380,8 @@ def ema_update_teacher(model, teacher, momentum_schedule, it):
         # else:
         #     m = momentum_schedule[9]
         m = 0.80
+        if args.ema_momentum_schedule and momentum_schedule is not None: ## --ema_momentum_schedule: momentum of this epoch
+            m = momentum_schedule[min(it, len(momentum_schedule) - 1)]
         for param_q, param_k in zip(model.parameters(), teacher.parameters()):
             param_k.data.mul_(m).add_((1 - m) * param_q.detach().data) ## (1-m) taken from student model | m taken from teacher model
         ema_update_buffers(model, teacher, m)
@@ -460,6 +396,8 @@ def ema_update_teacher_Seg(model, teacher, momentum_schedule, it, log_writter_SE
         m = 0.80
         if args.opt == 'adamw_and_sgd' or args.opt == 'sgd':
             m = 0.90
+        if args.ema_momentum_schedule and momentum_schedule is not None: ## --ema_momentum_schedule: momentum of this epoch
+            m = momentum_schedule[min(it, len(momentum_schedule) - 1)]
         if log_writter_SEGMENTATION is not None:
             print("Epoch", it, " | Segmentation EMA Update Momentum m = ", m, file=log_writter_SEGMENTATION)
             log_writter_SEGMENTATION.flush()
@@ -497,17 +435,6 @@ def cosine_scheduler(base_value, final_value, epochs, niter_per_ep, warmup_epoch
     schedule = np.concatenate((warmup_schedule, schedule))
     assert len(schedule) == epochs * niter_per_ep
     return schedule
-
-def step_decay_cosine(step, learning_rate, num_epochs, warmup_epochs=5):
-    lr = learning_rate
-    progress = (step - warmup_epochs) / float(num_epochs - warmup_epochs)
-    progress = np.clip(progress, 0.0, 1.0)
-    #decay_type == 'cosine':
-    lr = lr * 0.5 * (1. + np.cos(np.pi * progress))
-    if warmup_epochs:
-      # lr = lr * np.minimum(1., step / warmup_epochs)
-      lr = lr
-    return lr
 
 
 def build_model_main(args):
@@ -591,6 +518,15 @@ def evaluateClsSepFunc(epoch, datasetname__, task_todo, model, model_ema, criter
         print("Test Time {}: {:0>2}:{:0>2}:{:05.2f}".format(datasetname__, int(hours),int(minutes),seconds)) # log_writter
         # print("{} - Classification Test Time {}: {:0>2}:{:0>2}:{:05.2f}".format(args.resume, datasetname__, int(hours),int(minutes),seconds), file=log_writter_timer)
 
+def coco_ap_50_95(coco_evaluator):
+    coco_eval = coco_evaluator.coco_eval['bbox']
+    thresholds = coco_eval.params.iouThrs >= 0.5 - 1e-9
+    mind = [i for i, mDet in enumerate(coco_eval.params.maxDets) if mDet == 100]
+    precision = coco_eval.eval['precision'][thresholds][:, :, :, 0, mind]
+    precision = precision[precision > -1]
+    return float(np.mean(precision)) if precision.size else -1.0
+
+
 def evaluateLocSepFunc(epoch, datasetname__, task_todo, model, criterion, postprocessors, model_ema, criterion_ema, postprocessors_ema, test_loader_loc_temp, base_ds_temp, TaskHead_number, DetHead_temp, wo_class_error, logger):
     print("Localization Testing Student: "+datasetname__)
     # model.task_DetHead = 0 ## Localization Heart
@@ -611,7 +547,7 @@ def evaluateLocSepFunc(epoch, datasetname__, task_todo, model, criterion, postpr
     log_writer_detection.close()
     # export_csvFile = pd.DataFrame(columns=['Epoch', 'Dataset', 'Task-Train', 'Model', 'Task-Test', 'AUC', 'mAP40','mAP50','mAP50_95', 'DICE'])
     # export_csvFile.to_csv(args.output_dir+'/export_csvFile.csv', index=False)
-    fields=[epoch, datasetname__, task_todo, 'Student', 'Localization_'+datasetname__, '-', 100*test_stats['coco_eval_bbox'][1], 100*test_stats['coco_eval_bbox'][2], 100*test_stats['coco_eval_bbox'][0], '-'] # AUC_SliceLevel_Res
+    fields=[epoch, datasetname__, task_todo, 'Student', 'Localization_'+datasetname__, '-', 100*test_stats['coco_eval_bbox'][1], 100*test_stats['coco_eval_bbox'][2], 100*coco_ap_50_95(coco_evaluator), '-'] # AUC_SliceLevel_Res
     with open(args.output_dir+'/export_csvFile.csv', 'a') as f:
         writer = csv.writer(f)
         writer.writerow(fields)
@@ -636,7 +572,7 @@ def evaluateLocSepFunc(epoch, datasetname__, task_todo, model, criterion, postpr
         log_writer_detection.write('\n')
         log_writer_detection.write('\n')
         log_writer_detection.close()
-        fields=[epoch, datasetname__, task_todo, 'Teacher', 'Localization_'+datasetname__, '-', 100*test_stats['coco_eval_bbox'][1], 100*test_stats['coco_eval_bbox'][2], 100*test_stats['coco_eval_bbox'][0], '-'] # AUC_SliceLevel_Res
+        fields=[epoch, datasetname__, task_todo, 'Teacher', 'Localization_'+datasetname__, '-', 100*test_stats['coco_eval_bbox'][1], 100*test_stats['coco_eval_bbox'][2], 100*coco_ap_50_95(coco_evaluator), '-'] # AUC_SliceLevel_Res
         with open(args.output_dir+'/export_csvFile.csv', 'a') as f:
             writer = csv.writer(f)
             writer.writerow(fields)
@@ -1918,14 +1854,6 @@ def adjust_learning_rate_CLASSIFICATION(optimizer, epoch, start_lr):
     lr = start_lr * (0.1 ** (epoch // 30))
     return lr
 
-def save_checkpoint_CLASSIFICATION(state, is_best, filename='model'):
-    torch.save(state, os.path.join(filename, "checkpoint.pth.tar"))
-    if is_best:
-        shutil.copyfile(os.path.join(filename, "checkpoint.pth.tar"),
-                        os.path.join(filename, "model_best.pth.tar"))
-
-
-
 
 # class ModifiedDetector(nn.Module):
 #     def __init__(self, backboneModel ):
@@ -2200,6 +2128,8 @@ def main(args):
                 {'params': [param for name, param in model.named_parameters() if 'transformer.tgt_embed' in name], 'lr': args.lr_locDec},##Localizer Decoder -- Learnable Content Queries   
                 {'params': [param for name, param in model.named_parameters() if 'transformer.bbox_embed' in name], 'lr': args.lr_locDec},##Localizer Decoder -- Class Embeddings
                 {'params': [param for name, param in model.named_parameters() if 'transformer.class_embed' in name], 'lr': args.lr_locDec},##Localizer Decoder -- Class Embeddings
+                {'params': [param for name, param in model.named_parameters() if 'input_proj' in name or 'transformer.level_embed' in name or 'transformer.enc_out' in name], 'lr': args.lr_locEnc},##Localizer Encoder -- Input Projections, Level Embeddings, Query Selection heads (were in no group, so never trained)
+                {'params': [param for name, param in model.named_parameters() if 'label_enc' in name], 'lr': args.lr_locDec},##Localizer Decoder -- Denoising Label Embeddings (was in no group, so never trained)
             ], lr=args.lr_locDec, weight_decay=args.weight_decay)
 
             args.lr_drop = 15
@@ -2211,6 +2141,11 @@ def main(args):
                 {'params': [param for name, param in model.named_parameters() if 'segmentation_' in name], 'lr': args.lr_segmentor},##Segmentor
                 {'params': [param for name, param in model.named_parameters() if 'transformer.encoder' in name], 'lr': args.lr_locEnc},##Localizer Encoder
                 {'params': [param for name, param in model.named_parameters() if 'transformer.decoder' in name], 'lr': args.lr_locDec},##Localizer Decoder
+                {'params': [param for name, param in model.named_parameters() if 'transformer.tgt_embed' in name], 'lr': args.lr_locDec},##Localizer Decoder -- Learnable Content Queries
+                {'params': [param for name, param in model.named_parameters() if 'transformer.bbox_embed' in name], 'lr': args.lr_locDec},##Localizer Decoder -- Class Embeddings
+                {'params': [param for name, param in model.named_parameters() if 'transformer.class_embed' in name], 'lr': args.lr_locDec},##Localizer Decoder -- Class Embeddings
+                {'params': [param for name, param in model.named_parameters() if 'input_proj' in name or 'transformer.level_embed' in name or 'transformer.enc_out' in name], 'lr': args.lr_locEnc},##Localizer Encoder -- Input Projections, Level Embeddings, Query Selection heads (were in no group, so never trained)
+                {'params': [param for name, param in model.named_parameters() if 'label_enc' in name], 'lr': args.lr_locDec},##Localizer Decoder -- Denoising Label Embeddings (was in no group, so never trained)
             ], lr=args.lr_locDec, momentum=0.9, weight_decay=args.weight_decay)
             args.lr_drop = 15
             print("[INFO] Using SGD Optimizer")
@@ -2220,6 +2155,11 @@ def main(args):
                 {'params': [param for name, param in model.named_parameters() if 'segmentation_' in name], 'lr': args.lr_segmentor},##Segmentor
                 {'params': [param for name, param in model.named_parameters() if 'transformer.encoder' in name], 'lr': args.lr_locEnc},##Localizer Encoder
                 {'params': [param for name, param in model.named_parameters() if 'transformer.decoder' in name], 'lr': args.lr_locDec},##Localizer Decoder
+                {'params': [param for name, param in model.named_parameters() if 'transformer.tgt_embed' in name], 'lr': args.lr_locDec},##Localizer Decoder -- Learnable Content Queries
+                {'params': [param for name, param in model.named_parameters() if 'transformer.bbox_embed' in name], 'lr': args.lr_locDec},##Localizer Decoder -- Class Embeddings
+                {'params': [param for name, param in model.named_parameters() if 'transformer.class_embed' in name], 'lr': args.lr_locDec},##Localizer Decoder -- Class Embeddings
+                {'params': [param for name, param in model.named_parameters() if 'input_proj' in name or 'transformer.level_embed' in name or 'transformer.enc_out' in name], 'lr': args.lr_locEnc},##Localizer Encoder -- Input Projections, Level Embeddings, Query Selection heads (were in no group, so never trained)
+                {'params': [param for name, param in model.named_parameters() if 'label_enc' in name], 'lr': args.lr_locDec},##Localizer Decoder -- Denoising Label Embeddings (was in no group, so never trained)
             ], lr=args.lr_locDec, weight_decay=args.weight_decay)
 
             optimizer_sgd = torch.optim.SGD([
@@ -2227,7 +2167,19 @@ def main(args):
                 {'params': [param for name, param in model.named_parameters() if 'segmentation_' in name], 'lr': args.lr_segmentor},##Segmentor
                 {'params': [param for name, param in model.named_parameters() if 'transformer.encoder' in name], 'lr': args.lr_locEnc},##Localizer Encoder
                 {'params': [param for name, param in model.named_parameters() if 'transformer.decoder' in name], 'lr': args.lr_locDec},##Localizer Decoder
+                {'params': [param for name, param in model.named_parameters() if 'transformer.tgt_embed' in name], 'lr': args.lr_locDec},##Localizer Decoder -- Learnable Content Queries
+                {'params': [param for name, param in model.named_parameters() if 'transformer.bbox_embed' in name], 'lr': args.lr_locDec},##Localizer Decoder -- Class Embeddings
+                {'params': [param for name, param in model.named_parameters() if 'transformer.class_embed' in name], 'lr': args.lr_locDec},##Localizer Decoder -- Class Embeddings
+                {'params': [param for name, param in model.named_parameters() if 'input_proj' in name or 'transformer.level_embed' in name or 'transformer.enc_out' in name], 'lr': args.lr_locEnc},##Localizer Encoder -- Input Projections, Level Embeddings, Query Selection heads (were in no group, so never trained)
+                {'params': [param for name, param in model.named_parameters() if 'label_enc' in name], 'lr': args.lr_locDec},##Localizer Decoder -- Denoising Label Embeddings (was in no group, so never trained)
             ], lr=args.lr_locDec, momentum=0.9, weight_decay=args.weight_decay)
+
+        ## Parameters in no optimizer group are never trained
+        grouped_params = set()
+        for optimizer_temp in ([optimizer_adamw, optimizer_sgd] if args.opt == 'adamw_and_sgd' else [optimizer]):
+            for param_group in optimizer_temp.param_groups:
+                grouped_params.update(id(param) for param in param_group['params'])
+        print("[Info.] Parameters in no optimizer group (not trained):", sorted(set('.'.join(name.replace('module.', '', 1).split('.')[:2]) for name, param in model.named_parameters() if id(param) not in grouped_params)))
 
 
 
@@ -7799,6 +7751,8 @@ def main(args):
                         optimizer.param_groups[4]['lr'] = lrLocalizerDec_ ## For Learnable Content Queries
                         optimizer.param_groups[5]['lr'] = lrLocalizerDec_ ## For Loc.Decoder BBox Embeddings
                         optimizer.param_groups[6]['lr'] = lrLocalizerDec_ ## For Loc.Decoder Class Embeddings
+                        optimizer.param_groups[7]['lr'] = lrLocalizerEnc_ ## For Loc.Encoder Input Projections, Level Embeddings, Query Selection heads
+                        optimizer.param_groups[8]['lr'] = lrLocalizerDec_ ## For Loc.Decoder Denoising Label Embeddings
                         # optimizer.param_groups[4]['lr'] = lrSegmentor_
                         print('Epoch{} - TaskHead{} - learning_rateBackbone [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[0]['lr']))
                         print('Epoch{} - TaskHead{} - learning_rateSegmentor [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[1]['lr']))
@@ -7807,6 +7761,8 @@ def main(args):
                         print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[4]['lr']))
                         print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[5]['lr']))
                         print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[6]['lr']))
+                        print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[7]['lr']))
+                        print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[8]['lr']))
                         # print('Epoch{} - TaskHead{} - learning_rateSegHead [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[4]['lr']))
 
                         print('Epoch{} - TaskHead{} - learning_rateBackbone [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[0]['lr']), file=log_writter_DETECTION)
@@ -7816,6 +7772,8 @@ def main(args):
                         print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[4]['lr']), file=log_writter_DETECTION)
                         print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[5]['lr']), file=log_writter_DETECTION)
                         print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[6]['lr']), file=log_writter_DETECTION)
+                        print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[7]['lr']), file=log_writter_DETECTION)
+                        print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[8]['lr']), file=log_writter_DETECTION)
                         # print('Epoch{} - TaskHead{} - learning_rateSegHead [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[4]['lr']), file=log_writter_DETECTION)
                     else:
                         for param_group in optimizer.param_groups:
@@ -7844,12 +7802,20 @@ def main(args):
                     optimizer_sgd.param_groups[2]['lr'] = lrLocalizerEnc_
                     optimizer_sgd.param_groups[3]['lr'] = lrLocalizerDec_ 
                     optimizer_sgd.param_groups[4]['lr'] = lrLocalizerDec_  
+                    optimizer_sgd.param_groups[5]['lr'] = lrLocalizerDec_
+                    optimizer_sgd.param_groups[6]['lr'] = lrLocalizerDec_
+                    optimizer_sgd.param_groups[7]['lr'] = lrLocalizerEnc_
+                    optimizer_sgd.param_groups[8]['lr'] = lrLocalizerDec_
 
                     optimizer_adamw.param_groups[0]['lr'] = lrBackbone_
                     optimizer_adamw.param_groups[1]['lr'] = lrSegmentor_
                     optimizer_adamw.param_groups[2]['lr'] = lrLocalizerEnc_
                     optimizer_adamw.param_groups[3]['lr'] = lrLocalizerDec_      
                     optimizer_adamw.param_groups[4]['lr'] = lrLocalizerDec_          
+                    optimizer_adamw.param_groups[5]['lr'] = lrLocalizerDec_
+                    optimizer_adamw.param_groups[6]['lr'] = lrLocalizerDec_
+                    optimizer_adamw.param_groups[7]['lr'] = lrLocalizerEnc_
+                    optimizer_adamw.param_groups[8]['lr'] = lrLocalizerDec_
                     print('Epoch{} - TaskHead{} - Opt_SGD learning_rateBackbone [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer_sgd.param_groups[0]['lr']), file=log_writter_DETECTION)
                     print('Epoch{} - TaskHead{} - Opt_SGD learning_rateSegmentor [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer_sgd.param_groups[1]['lr']), file=log_writter_DETECTION)
                     print('Epoch{} - TaskHead{} - Opt_SGD learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer_sgd.param_groups[2]['lr']), file=log_writter_DETECTION)
@@ -9101,6 +9067,8 @@ def main(args):
                         optimizer.param_groups[4]['lr'] = lrLocalizerDec_ ## For Learnable Content Queries
                         optimizer.param_groups[5]['lr'] = lrLocalizerDec_ ## For Loc.Decoder BBox Embeddings
                         optimizer.param_groups[6]['lr'] = lrLocalizerDec_ ## For Loc.Decoder Class Embeddings
+                        optimizer.param_groups[7]['lr'] = lrLocalizerEnc_ ## For Loc.Encoder Input Projections, Level Embeddings, Query Selection heads
+                        optimizer.param_groups[8]['lr'] = lrLocalizerDec_ ## For Loc.Decoder Denoising Label Embeddings
                         # optimizer.param_groups[4]['lr'] = lrSegmentor_
                         print('Epoch{} - TaskHead{} - learning_rateBackbone [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[0]['lr']))
                         print('Epoch{} - TaskHead{} - learning_rateSegmentor [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[1]['lr']))
@@ -9109,6 +9077,8 @@ def main(args):
                         print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[4]['lr']))
                         print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[5]['lr']))
                         print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[6]['lr']))
+                        print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[7]['lr']))
+                        print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[8]['lr']))
                         # print('Epoch{} - TaskHead{} - learning_rateSegHead [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[4]['lr']))
 
                         print('Epoch{} - TaskHead{} - learning_rateBackbone [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[0]['lr']), file=log_writter_DETECTION)
@@ -9118,6 +9088,8 @@ def main(args):
                         print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[4]['lr']), file=log_writter_DETECTION)
                         print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[5]['lr']), file=log_writter_DETECTION)
                         print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[6]['lr']), file=log_writter_DETECTION)
+                        print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[7]['lr']), file=log_writter_DETECTION)
+                        print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[8]['lr']), file=log_writter_DETECTION)
                         # print('Epoch{} - TaskHead{} - learning_rateSegHead [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[4]['lr']), file=log_writter_DETECTION)
                     else:
                         for param_group in optimizer.param_groups:
@@ -9146,12 +9118,20 @@ def main(args):
                     optimizer_sgd.param_groups[2]['lr'] = lrLocalizerEnc_
                     optimizer_sgd.param_groups[3]['lr'] = lrLocalizerDec_ 
                     optimizer_sgd.param_groups[4]['lr'] = lrLocalizerDec_  
+                    optimizer_sgd.param_groups[5]['lr'] = lrLocalizerDec_
+                    optimizer_sgd.param_groups[6]['lr'] = lrLocalizerDec_
+                    optimizer_sgd.param_groups[7]['lr'] = lrLocalizerEnc_
+                    optimizer_sgd.param_groups[8]['lr'] = lrLocalizerDec_
 
                     optimizer_adamw.param_groups[0]['lr'] = lrBackbone_
                     optimizer_adamw.param_groups[1]['lr'] = lrSegmentor_
                     optimizer_adamw.param_groups[2]['lr'] = lrLocalizerEnc_
                     optimizer_adamw.param_groups[3]['lr'] = lrLocalizerDec_      
                     optimizer_adamw.param_groups[4]['lr'] = lrLocalizerDec_          
+                    optimizer_adamw.param_groups[5]['lr'] = lrLocalizerDec_
+                    optimizer_adamw.param_groups[6]['lr'] = lrLocalizerDec_
+                    optimizer_adamw.param_groups[7]['lr'] = lrLocalizerEnc_
+                    optimizer_adamw.param_groups[8]['lr'] = lrLocalizerDec_
                     print('Epoch{} - TaskHead{} - Opt_SGD learning_rateBackbone [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer_sgd.param_groups[0]['lr']), file=log_writter_DETECTION)
                     print('Epoch{} - TaskHead{} - Opt_SGD learning_rateSegmentor [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer_sgd.param_groups[1]['lr']), file=log_writter_DETECTION)
                     print('Epoch{} - TaskHead{} - Opt_SGD learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer_sgd.param_groups[2]['lr']), file=log_writter_DETECTION)
@@ -10404,6 +10384,8 @@ def main(args):
                         optimizer.param_groups[4]['lr'] = lrLocalizerDec_ ## For Learnable Content Queries
                         optimizer.param_groups[5]['lr'] = lrLocalizerDec_ ## For Loc.Decoder BBox Embeddings
                         optimizer.param_groups[6]['lr'] = lrLocalizerDec_ ## For Loc.Decoder Class Embeddings
+                        optimizer.param_groups[7]['lr'] = lrLocalizerEnc_ ## For Loc.Encoder Input Projections, Level Embeddings, Query Selection heads
+                        optimizer.param_groups[8]['lr'] = lrLocalizerDec_ ## For Loc.Decoder Denoising Label Embeddings
                         # optimizer.param_groups[4]['lr'] = lrSegmentor_
                         print('Epoch{} - TaskHead{} - learning_rateBackbone [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[0]['lr']))
                         print('Epoch{} - TaskHead{} - learning_rateSegmentor [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[1]['lr']))
@@ -10412,6 +10394,8 @@ def main(args):
                         print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[4]['lr']))
                         print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[5]['lr']))
                         print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[6]['lr']))
+                        print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[7]['lr']))
+                        print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[8]['lr']))
                         # print('Epoch{} - TaskHead{} - learning_rateSegHead [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[4]['lr']))
 
                         print('Epoch{} - TaskHead{} - learning_rateBackbone [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[0]['lr']), file=log_writter_DETECTION)
@@ -10421,6 +10405,8 @@ def main(args):
                         print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[4]['lr']), file=log_writter_DETECTION)
                         print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[5]['lr']), file=log_writter_DETECTION)
                         print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[6]['lr']), file=log_writter_DETECTION)
+                        print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[7]['lr']), file=log_writter_DETECTION)
+                        print('Epoch{} - TaskHead{} - learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[8]['lr']), file=log_writter_DETECTION)
                         # print('Epoch{} - TaskHead{} - learning_rateSegHead [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer.param_groups[4]['lr']), file=log_writter_DETECTION)
                     else:
                         for param_group in optimizer.param_groups:
@@ -10449,12 +10435,20 @@ def main(args):
                     optimizer_sgd.param_groups[2]['lr'] = lrLocalizerEnc_
                     optimizer_sgd.param_groups[3]['lr'] = lrLocalizerDec_ 
                     optimizer_sgd.param_groups[4]['lr'] = lrLocalizerDec_  
+                    optimizer_sgd.param_groups[5]['lr'] = lrLocalizerDec_
+                    optimizer_sgd.param_groups[6]['lr'] = lrLocalizerDec_
+                    optimizer_sgd.param_groups[7]['lr'] = lrLocalizerEnc_
+                    optimizer_sgd.param_groups[8]['lr'] = lrLocalizerDec_
 
                     optimizer_adamw.param_groups[0]['lr'] = lrBackbone_
                     optimizer_adamw.param_groups[1]['lr'] = lrSegmentor_
                     optimizer_adamw.param_groups[2]['lr'] = lrLocalizerEnc_
                     optimizer_adamw.param_groups[3]['lr'] = lrLocalizerDec_      
                     optimizer_adamw.param_groups[4]['lr'] = lrLocalizerDec_          
+                    optimizer_adamw.param_groups[5]['lr'] = lrLocalizerDec_
+                    optimizer_adamw.param_groups[6]['lr'] = lrLocalizerDec_
+                    optimizer_adamw.param_groups[7]['lr'] = lrLocalizerEnc_
+                    optimizer_adamw.param_groups[8]['lr'] = lrLocalizerDec_
                     print('Epoch{} - TaskHead{} - Opt_SGD learning_rateBackbone [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer_sgd.param_groups[0]['lr']), file=log_writter_DETECTION)
                     print('Epoch{} - TaskHead{} - Opt_SGD learning_rateSegmentor [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer_sgd.param_groups[1]['lr']), file=log_writter_DETECTION)
                     print('Epoch{} - TaskHead{} - Opt_SGD learning_rateLocalizer [Updated]: {:.20f}'.format(epoch, TaskHead_number, optimizer_sgd.param_groups[2]['lr']), file=log_writter_DETECTION)
